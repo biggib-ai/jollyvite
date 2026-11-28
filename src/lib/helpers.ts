@@ -217,6 +217,19 @@ export function buildEveReminderMessage(
   ].join("\n");
 }
 
+export function buildThankYouMessage(
+  party: Pick<Party, "childName" | "childAge" | "organiserName">
+): string {
+  return [
+    `Thank you so much everyone for coming to celebrate *${party.childName}’s ${getOrdinal(party.childAge)} birthday* today!`,
+    ``,
+    `${party.childName} had the absolute best time and was so spoilt by all your kindness and lovely gifts.`,
+    ``,
+    `Hope everyone gets home safely and has a relaxing evening!`,
+    `${party.organiserName} x`,
+  ].join("\n");
+}
+
 function escapeIcsText(value: string): string {
   return value
     .replace(/\\/g, "\\\\")

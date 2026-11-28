@@ -578,19 +578,7 @@ export async function GET(
             </div>
           </div>
 
-          <div
-            style={{
-              display: "flex",
-              fontSize: "22px",
-              fontWeight: 700,
-              letterSpacing: "0.16em",
-              textTransform: "uppercase",
-              color: theme.borderAccent,
-              fontFamily: "sans-serif",
-            }}
-          >
-            {`Hosted by ${party.organiserName}`}
-          </div>
+          <div style={{ display: "flex", height: "12px" }} />
         </div>
       </div>
     ),

@@ -60,13 +60,12 @@ export function InviteCardArtwork({
   venueName,
   venueAddress,
   postcode,
-  organiserName,
 }: InviteCardProps) {
   const theme = getThemePack(themeId);
   const displayName = childName.trim() || "Leo";
   const displayAge = Number(childAge) || 6;
 
-  // Custom Canva / Uploaded Invite Card Mode (preserves exact uploaded aspect ratio & design)
+  // Custom Uploaded Invite Card Mode (preserves exact uploaded aspect ratio & design)
   if (customInviteUrl?.trim()) {
     return (
       <div className="mx-auto w-full max-w-[450px]">
@@ -90,7 +89,6 @@ export function InviteCardArtwork({
     : "2pm – 4pm";
   const displayVenue = venueName.trim() || "Bourne Hall Garden Room";
   const displayPostcode = postcode.trim().toUpperCase() || "KT17 1UF";
-  const displayOrganiser = organiserName.trim() || "Sarah (Leo’s mum)";
 
   return (
     <div className="mx-auto w-full max-w-[450px]">
@@ -179,13 +177,8 @@ export function InviteCardArtwork({
             </p>
           </div>
 
-          {/* Bottom Stationery Signature (narrowed horizontally to clear corner illustrations) */}
-          <p
-            className="max-w-[74%] text-[2.2cqw] font-bold uppercase tracking-[0.14em] leading-snug"
-            style={{ color: theme.borderAccent }}
-          >
-            Hosted by {displayOrganiser}
-          </p>
+          {/* Bottom spacer preserves balanced stationery framing above bottom illustrations */}
+          <div aria-hidden="true" className="h-[1cqw]" />
         </div>
       </div>
     </div>

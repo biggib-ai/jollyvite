@@ -1,4 +1,5 @@
 import "server-only";
+import { DATA_RETENTION_DAYS } from "./constants";
 import {
   formatTimeRange,
   formatUkDate,
@@ -70,7 +71,7 @@ export async function sendOrganiserBackupEmail(party: Party): Promise<boolean> {
       </div>
 
       <p style="font-size: 12px; color: #78716c; margin-top: 20px;">
-        Privacy note: All party and guest RSVP data is automatically deleted 30 days after the party date, or immediately if you delete the party from your Organiser Dashboard.
+        Privacy note: All party and guest RSVP data is automatically deleted ${DATA_RETENTION_DAYS} days after the party date, or immediately if you delete the party from your Organiser Dashboard.
       </p>
     </div>
   `;

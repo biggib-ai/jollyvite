@@ -11,8 +11,6 @@ import {
   Download,
   Eye,
   ExternalLink,
-  Gift,
-  Heart,
   ImagePlus,
   KeyRound,
   Mail,
@@ -29,6 +27,7 @@ import { InviteCardArtwork } from "@/components/InviteCardArtwork";
 import { InterestIcon, ThemeBadgeIcon } from "@/components/BrandIcons";
 import { BotProtectionFields } from "@/components/TurnstileField";
 import { trackJollyviteEvent } from "@/lib/analytics";
+import { DATA_RETENTION_DAYS } from "@/lib/constants";
 import {
   InviteShareTone,
   buildHostBackupMailtoHref,
@@ -39,11 +38,6 @@ import {
 } from "@/lib/helpers";
 import { CURATED_INTERESTS, THEME_LIST } from "@/lib/themes";
 import { ThemeId } from "@/lib/types";
-
-const NO_PRESENTS_PHRASE =
-  "No presents please — having your little one celebrate with us is plenty!";
-
-type GiftPreference = "skip" | "no-presents" | "ideas";
 
 interface CreatedResult {
   slug: string;
@@ -69,7 +63,6 @@ export function CreatePartyForm() {
   const [organiserEmail, setOrganiserEmail] = useState("");
   const [hostNote, setHostNote] = useState("");
   const [rsvpDeadline, setRsvpDeadline] = useState("");
-  const [giftPreference, setGiftPreference] = useState<GiftPreference>("skip");
   const [interests, setInterests] = useState<string[]>([]);
   const [customTagInput, setCustomTagInput] = useState("");
   const [honeypot, setHoneypot] = useState("");
@@ -81,36 +74,7 @@ export function CreatePartyForm() {
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
   const [shareTone, setShareTone] = useState<InviteShareTone>("group");
   const [showMobilePreview, setShowMobilePreview] = useState(true);
-  const [showOptionalDetails, setShowOptionalDetails] = useState(false);
   const [showAllInterests, setShowAllInterests] = useState(false);
-
-  const filledOptionalCount = [
-    venueAddress.trim(),
-    hostNote.trim(),
-    rsvpDeadline.trim(),
-    organiserEmail.trim(),
-  ].filter(Boolean).length;
-
-  function handleSelectGiftPreference(next: GiftPreference) {
-    setGiftPreference(next);
-    if (next === "no-presents") {
-      setInterests([]);
-      setShowOptionalDetails(true);
-      setHostNote((prev) => {
-        if (prev.toLowerCase().includes("no presents")) return prev;
-        return prev.trim()
-          ? `${prev.trim()} ${NO_PRESENTS_PHRASE}`
-          : NO_PRESENTS_PHRASE;
-      });
-    } else {
-      setHostNote((prev) =>
-        prev.replace(NO_PRESENTS_PHRASE, "").replace(/\s{2,}/g, " ").trim()
-      );
-      if (next === "skip") {
-        setInterests([]);
-      }
-    }
-  }
 
   function toggleInterest(label: string) {
     setInterests((prev) => {
@@ -144,21 +108,63 @@ export function CreatePartyForm() {
     }
   }
 
+  async function prepareImageForUpload(rawFile: File): Promise<File> {
+    // Downscale large smartphone camera photos (>4 MB) on-device so mobile uploads never fail the 5 MB cap
+    if (rawFile.size <= 4 * 1024 * 1024) return rawFile;
+    return new Promise((resolve) => {
+      const objUrl = URL.createObjectURL(rawFile);
+      const img = new window.Image();
+      img.onload = () => {
+        URL.revokeObjectURL(objUrl);
+        const maxDim = 2000;
+        const scale = Math.min(1, maxDim / Math.max(img.width, img.height));
+        const canvas = document.createElement("canvas");
+        canvas.width = Math.max(1, Math.round(img.width * scale));
+        canvas.height = Math.max(1, Math.round(img.height * scale));
+        const ctx = canvas.getContext("2d");
+        if (!ctx) {
+          resolve(rawFile);
+          return;
+        }
+        ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
+        canvas.toBlob(
+          (blob) => {
+            if (blob && blob.size < rawFile.size) {
+              resolve(
+                new File([blob], "invite.jpg", { type: "image/jpeg" })
+              );
+            } else {
+              resolve(rawFile);
+            }
+          },
+          "image/jpeg",
+          0.88
+        );
+      };
+      img.onerror = () => {
+        URL.revokeObjectURL(objUrl);
+        resolve(rawFile);
+      };
+      img.src = objUrl;
+    });
+  }
+
   async function handleCustomImageChange(
     e: React.ChangeEvent<HTMLInputElement>
   ) {
-    const file = e.target.files?.[0];
+    const rawFile = e.target.files?.[0];
     e.target.value = "";
-    if (!file) return;
+    if (!rawFile) return;
 
     setUploadError(null);
-    if (file.size > 5 * 1024 * 1024) {
-      setUploadError("Please choose an image under 5 MB.");
-      return;
-    }
-
     setUploadingImage(true);
     try {
+      const file = await prepareImageForUpload(rawFile);
+      if (file.size > 5 * 1024 * 1024) {
+        setUploadError("Please choose an image under 5 MB.");
+        return;
+      }
+
       const form = new FormData();
       form.append("file", file);
       const res = await fetch("/api/upload-invite", {
@@ -181,14 +187,6 @@ export function CreatePartyForm() {
   async function handleSubmit(e: React.FormEvent) {
     e.preventDefault();
     setError(null);
-
-    if (giftPreference === "ideas" && interests.length === 0) {
-      setError(
-        "Please tap at least one gift idea tag above (or switch to ‘Leave blank’)."
-      );
-      return;
-    }
-
     setSubmitting(true);
 
     try {
@@ -210,7 +208,7 @@ export function CreatePartyForm() {
           organiserName,
           hostNote,
           rsvpDeadline,
-          interests: giftPreference === "ideas" ? interests : [],
+          interests,
           website: honeypot,
           turnstileToken: turnstileToken || undefined,
         }),
@@ -258,7 +256,7 @@ export function CreatePartyForm() {
       trackJollyviteEvent("party_created", {
         themeId,
         customUpload: Boolean(customInviteUrl),
-        giftPreference,
+        hasGiftIdeas: interests.length > 0,
       });
       window.scrollTo({ top: 0, behavior: "smooth" });
     } catch {
@@ -693,7 +691,7 @@ export function CreatePartyForm() {
               })}
             </div>
 
-            {/* Custom Canva / Photo Invite Upload Option */}
+            {/* Custom Invite Image Upload Option */}
             <div className="mt-3 rounded-2xl border border-dashed border-stone-300 bg-stone-50/70 p-3.5 flex flex-wrap items-center justify-between gap-3">
               <div className="flex items-center gap-2.5 min-w-0">
                 <span className="flex h-9 w-9 shrink-0 items-center justify-center rounded-xl bg-white border border-stone-200 text-emerald-700">
@@ -703,12 +701,12 @@ export function CreatePartyForm() {
                   <p className="text-xs sm:text-sm font-bold text-stone-800">
                     {customInviteUrl
                       ? "Custom invite image uploaded!"
-                      : "Already made an invite on Canva?"}
+                      : "Already have your own invite image?"}
                   </p>
                   <p className="text-[11px] text-stone-500">
                     {customInviteUrl
-                      ? "Your custom card will be shown to guests (tap a theme above to switch back)."
-                      : "Upload your own JPG, PNG, or WebP card (up to 5 MB)."}
+                      ? "Shown in the live preview below (tap a theme above to switch back)."
+                      : "Upload your own JPG, PNG, or WebP invite card."}
                   </p>
                 </div>
               </div>
@@ -896,298 +894,239 @@ export function CreatePartyForm() {
             </div>
           </div>
 
-          <div>
-            <label
-              htmlFor="organiserName"
-              className="block text-xs font-bold uppercase tracking-wider text-stone-600 mb-1.5"
-            >
-              Your Name (Organiser) *
-            </label>
-            <input
-              id="organiserName"
-              type="text"
-              required
-              maxLength={60}
-              placeholder="e.g. Sarah (Leo’s mum)"
-              value={organiserName}
-              onChange={(e) => setOrganiserName(e.target.value)}
-              className="w-full rounded-xl border border-stone-300 px-3.5 py-3 text-base text-stone-900 placeholder:text-stone-400 focus:border-emerald-600 focus:outline-none focus:ring-2 focus:ring-emerald-600/20"
-            />
+          <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
+            <div>
+              <div className="flex flex-wrap items-baseline justify-between gap-1 mb-1.5">
+                <label
+                  htmlFor="venueAddress"
+                  className="block text-xs font-bold uppercase tracking-wider text-stone-600"
+                >
+                  Street / Town (Optional)
+                </label>
+                <span className="text-[11px] text-stone-500">
+                  Shown on card & Google Maps
+                </span>
+              </div>
+              <input
+                id="venueAddress"
+                type="text"
+                maxLength={140}
+                placeholder="e.g. Spring Street, Ewell"
+                value={venueAddress}
+                onChange={(e) => setVenueAddress(e.target.value)}
+                className="w-full rounded-xl border border-stone-300 px-3.5 py-2.5 text-base sm:text-sm text-stone-900 placeholder:text-stone-400 focus:border-emerald-600 focus:outline-none focus:ring-2 focus:ring-emerald-600/20"
+              />
+            </div>
+
+            <div>
+              <div className="flex flex-wrap items-baseline justify-between gap-1 mb-1.5">
+                <label
+                  htmlFor="organiserName"
+                  className="block text-xs font-bold uppercase tracking-wider text-stone-600"
+                >
+                  Your Name (Organiser) *
+                </label>
+                <span className="text-[11px] text-stone-500">
+                  Used in WhatsApp messages
+                </span>
+              </div>
+              <input
+                id="organiserName"
+                type="text"
+                required
+                maxLength={60}
+                placeholder="e.g. Sarah (Leo’s mum)"
+                value={organiserName}
+                onChange={(e) => setOrganiserName(e.target.value)}
+                className="w-full rounded-xl border border-stone-300 px-3.5 py-2.5 text-base sm:text-sm text-stone-900 placeholder:text-stone-400 focus:border-emerald-600 focus:outline-none focus:ring-2 focus:ring-emerald-600/20"
+              />
+            </div>
           </div>
 
-          {/* Progressive Disclosure: Optional Extras Collapsed by Default for Effortless 30-Sec Setup */}
-          <div className="rounded-2xl border border-stone-200/90 bg-stone-50/60 overflow-hidden">
-            <button
-              type="button"
-              onClick={() => setShowOptionalDetails((v) => !v)}
-              className="w-full flex items-center justify-between gap-2 px-4 py-3 text-left hover:bg-stone-100/70 transition-colors cursor-pointer"
-            >
-              <div className="flex flex-wrap items-center gap-2">
-                <span className="text-xs sm:text-sm font-bold text-stone-800">
-                  Optional extras (host note, street address, RSVP-by date, backup email)
+          <div className="grid grid-cols-1 sm:grid-cols-3 gap-3.5 pt-1">
+            <div className="sm:col-span-2">
+              <div className="flex flex-wrap items-baseline justify-between gap-1 mb-1.5">
+                <label
+                  htmlFor="hostNote"
+                  className="block text-xs font-bold uppercase tracking-wider text-stone-600"
+                >
+                  Note for Parents (Optional)
+                </label>
+                <span className="text-[11px] text-stone-500">
+                  Shown in a box below the invite card
                 </span>
-                {filledOptionalCount > 0 && (
-                  <span className="rounded-full bg-emerald-100 text-emerald-900 px-2 py-0.5 text-[11px] font-bold">
-                    {filledOptionalCount} added
-                  </span>
-                )}
               </div>
-              {showOptionalDetails ? (
-                <ChevronUp className="h-4 w-4 text-stone-500 shrink-0" />
-              ) : (
-                <ChevronDown className="h-4 w-4 text-stone-500 shrink-0" />
-              )}
-            </button>
+              <textarea
+                id="hostNote"
+                rows={2}
+                maxLength={400}
+                placeholder="e.g. Drop-off or stay for a cuppa! Pizza & cake provided. Parking free outside."
+                value={hostNote}
+                onChange={(e) => setHostNote(e.target.value)}
+                className="w-full rounded-xl border border-stone-300 px-3.5 py-2.5 text-base sm:text-sm text-stone-900 placeholder:text-stone-400 focus:border-emerald-600 focus:outline-none focus:ring-2 focus:ring-emerald-600/20"
+              />
+            </div>
 
-            {showOptionalDetails && (
-              <div className="px-4 pb-4 pt-2 border-t border-stone-200/80 space-y-3.5 bg-white/70">
-                <div className="grid grid-cols-1 sm:grid-cols-3 gap-3.5">
-                  <div className="sm:col-span-2">
-                    <label
-                      htmlFor="hostNote"
-                      className="block text-xs font-bold uppercase tracking-wider text-stone-600 mb-1.5"
-                    >
-                      Helpful Note for Parents
-                    </label>
-                    <textarea
-                      id="hostNote"
-                      rows={2}
-                      maxLength={400}
-                      placeholder="e.g. Drop-off or stay for a cuppa! Pizza & birthday cake provided. Parking free outside."
-                      value={hostNote}
-                      onChange={(e) => setHostNote(e.target.value)}
-                      className="w-full rounded-xl border border-stone-300 bg-white px-3.5 py-2.5 text-base sm:text-sm text-stone-900 placeholder:text-stone-400 focus:border-emerald-600 focus:outline-none focus:ring-2 focus:ring-emerald-600/20"
-                    />
-                  </div>
-                  <div className="min-w-0">
-                    <label
-                      htmlFor="rsvpDeadline"
-                      className="block text-xs font-bold uppercase tracking-wider text-stone-600 mb-1.5"
-                    >
-                      RSVP By Date
-                    </label>
-                    <input
-                      id="rsvpDeadline"
-                      type="date"
-                      value={rsvpDeadline}
-                      onChange={(e) => setRsvpDeadline(e.target.value)}
-                      className="w-full min-w-0 rounded-xl border border-stone-300 bg-white px-3 py-2.5 text-base sm:text-sm text-stone-900 focus:border-emerald-600 focus:outline-none focus:ring-2 focus:ring-emerald-600/20"
-                    />
-                  </div>
-                </div>
-
-                <div className="grid grid-cols-1 sm:grid-cols-2 gap-3.5">
-                  <div>
-                    <label
-                      htmlFor="venueAddress"
-                      className="block text-xs font-bold uppercase tracking-wider text-stone-600 mb-1.5"
-                    >
-                      Street / Town
-                    </label>
-                    <input
-                      id="venueAddress"
-                      type="text"
-                      maxLength={140}
-                      placeholder="e.g. Spring Street, Ewell"
-                      value={venueAddress}
-                      onChange={(e) => setVenueAddress(e.target.value)}
-                      className="w-full rounded-xl border border-stone-300 bg-white px-3.5 py-2.5 text-base sm:text-sm text-stone-900 placeholder:text-stone-400 focus:border-emerald-600 focus:outline-none focus:ring-2 focus:ring-emerald-600/20"
-                    />
-                  </div>
-
-                  <div>
-                    <label
-                      htmlFor="organiserEmail"
-                      className="block text-xs font-bold uppercase tracking-wider text-stone-600 mb-1.5"
-                    >
-                      Backup Email for Manage Link
-                    </label>
-                    <input
-                      id="organiserEmail"
-                      type="email"
-                      maxLength={120}
-                      placeholder="e.g. sarah@example.co.uk (kept private)"
-                      value={organiserEmail}
-                      onChange={(e) => setOrganiserEmail(e.target.value)}
-                      className="w-full rounded-xl border border-stone-300 bg-white px-3.5 py-2.5 text-base sm:text-sm text-stone-900 placeholder:text-stone-400 focus:border-emerald-600 focus:outline-none focus:ring-2 focus:ring-emerald-600/20"
-                    />
-                  </div>
-                </div>
+            <div className="min-w-0">
+              <div className="flex flex-wrap items-baseline justify-between gap-1 mb-1.5">
+                <label
+                  htmlFor="rsvpDeadline"
+                  className="block text-xs font-bold uppercase tracking-wider text-stone-600"
+                >
+                  RSVP By (Optional)
+                </label>
+                <span className="text-[11px] text-stone-500">
+                  Reply-by date
+                </span>
               </div>
-            )}
+              <input
+                id="rsvpDeadline"
+                type="date"
+                value={rsvpDeadline}
+                onChange={(e) => setRsvpDeadline(e.target.value)}
+                className="w-full min-w-0 rounded-xl border border-stone-300 px-3 py-2.5 text-base sm:text-sm text-stone-900 focus:border-emerald-600 focus:outline-none focus:ring-2 focus:ring-emerald-600/20"
+              />
+            </div>
+          </div>
+
+          <div>
+            <div className="flex flex-wrap items-baseline justify-between gap-1 mb-1.5">
+              <label
+                htmlFor="organiserEmail"
+                className="block text-xs font-bold uppercase tracking-wider text-stone-600"
+              >
+                Email Copy of My Organiser Link (Optional)
+              </label>
+              <span className="text-[11px] text-stone-500">
+                Kept private — emails you your dashboard link
+              </span>
+            </div>
+            <input
+              id="organiserEmail"
+              type="email"
+              maxLength={120}
+              placeholder="e.g. sarah@example.co.uk"
+              value={organiserEmail}
+              onChange={(e) => setOrganiserEmail(e.target.value)}
+              className="w-full rounded-xl border border-stone-300 px-3.5 py-2.5 text-base sm:text-sm text-stone-900 placeholder:text-stone-400 focus:border-emerald-600 focus:outline-none focus:ring-2 focus:ring-emerald-600/20"
+            />
           </div>
         </div>
 
         <hr className="border-stone-200" />
 
-        {/* Section 3: Optional Gift Preference (Off by default — respectful UK school-gate tone) */}
+        {/* Section 3: Child's Favourites / Gift Ideas (Optional — Directly Visible) */}
         <div className="space-y-3.5">
           <div>
             <h2 className="font-display text-xl font-bold text-stone-900">
-              3. Presents & gift ideas (Optional)
+              3. What are they into right now? (Optional)
             </h2>
             <p className="text-xs sm:text-sm text-stone-600 mt-0.5">
-              Leave blank, pop a polite “No presents please” note on the invite,
-              or share a few optional favourites (Under £10 / £15 / £20).
+              Tap a few favourites so parents can easily spot Under £10 / £15 /
+              £20 gift ideas — no awkward “what should we get?” messages! Leave
+              blank if you’d rather skip.
             </p>
           </div>
 
-          <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
-            <button
-              type="button"
-              onClick={() => handleSelectGiftPreference("skip")}
-              className={`rounded-2xl p-3 text-left border-2 transition-all cursor-pointer ${
-                giftPreference === "skip"
-                  ? "border-emerald-700 bg-emerald-50/60 shadow-2xs"
-                  : "border-stone-200 hover:border-stone-300 bg-stone-50/50"
-              }`}
-            >
-              <p className="text-xs sm:text-sm font-bold text-stone-900">
-                Leave blank
-              </p>
-              <p className="text-[11px] text-stone-500 mt-0.5">
-                Don’t mention gifts on invite
-              </p>
-            </button>
-
-            <button
-              type="button"
-              onClick={() => handleSelectGiftPreference("no-presents")}
-              className={`rounded-2xl p-3 text-left border-2 transition-all cursor-pointer ${
-                giftPreference === "no-presents"
-                  ? "border-emerald-700 bg-emerald-50/60 shadow-2xs"
-                  : "border-stone-200 hover:border-stone-300 bg-stone-50/50"
-              }`}
-            >
-              <p className="inline-flex items-center gap-1.5 text-xs sm:text-sm font-bold text-stone-900">
-                <Heart className="h-3.5 w-3.5 text-rose-600 shrink-0" />
-                “No presents please”
-              </p>
-              <p className="text-[11px] text-stone-500 mt-0.5">
-                Adds a warm note for parents
-              </p>
-            </button>
-
-            <button
-              type="button"
-              onClick={() => handleSelectGiftPreference("ideas")}
-              className={`rounded-2xl p-3 text-left border-2 transition-all cursor-pointer ${
-                giftPreference === "ideas"
-                  ? "border-emerald-700 bg-emerald-50/60 shadow-2xs"
-                  : "border-stone-200 hover:border-stone-300 bg-stone-50/50"
-              }`}
-            >
-              <p className="inline-flex items-center gap-1.5 text-xs sm:text-sm font-bold text-stone-900">
-                <Gift className="h-3.5 w-3.5 text-amber-700 shrink-0" />
-                Share gift ideas
-              </p>
-              <p className="text-[11px] text-stone-500 mt-0.5">
-                Pick a few helpful favourites
-              </p>
-            </button>
-          </div>
-
-          {giftPreference === "ideas" && (
-            <div className="space-y-3.5 rounded-2xl bg-stone-50/80 border border-stone-200/90 p-4">
-              <div className="flex flex-wrap gap-2">
-                {(showAllInterests
-                  ? CURATED_INTERESTS
-                  : CURATED_INTERESTS.slice(0, 10)
-                ).map((label) => {
-                  const active = interests.includes(label);
-                  return (
-                    <button
-                      key={label}
-                      type="button"
-                      onClick={() => toggleInterest(label)}
-                      className={`inline-flex items-center gap-1.5 rounded-full px-3.5 py-2 text-xs sm:text-sm font-semibold border transition-all cursor-pointer ${
-                        active
-                          ? "bg-emerald-700 text-white border-emerald-700 shadow-2xs"
-                          : "bg-white hover:bg-stone-100 text-stone-700 border-stone-200"
-                      }`}
-                    >
-                      <InterestIcon
-                        interest={label}
-                        className={`h-3.5 w-3.5 ${active ? "text-amber-300" : "text-stone-500"}`}
-                      />
-                      <span>{label}</span>
-                    </button>
-                  );
-                })}
-                {!showAllInterests && CURATED_INTERESTS.length > 10 && (
+          <div className="space-y-3.5 rounded-2xl bg-stone-50/80 border border-stone-200/90 p-4">
+            <div className="flex flex-wrap gap-2">
+              {(showAllInterests
+                ? CURATED_INTERESTS
+                : CURATED_INTERESTS.slice(0, 10)
+              ).map((label) => {
+                const active = interests.includes(label);
+                return (
                   <button
+                    key={label}
                     type="button"
-                    onClick={() => setShowAllInterests(true)}
-                    className="inline-flex items-center gap-1 rounded-full px-3.5 py-2 text-xs sm:text-sm font-bold text-emerald-800 bg-emerald-50 hover:bg-emerald-100 border border-emerald-200 cursor-pointer"
+                    onClick={() => toggleInterest(label)}
+                    className={`inline-flex items-center gap-1.5 rounded-full px-3.5 py-2 text-xs sm:text-sm font-semibold border transition-all cursor-pointer ${
+                      active
+                        ? "bg-emerald-700 text-white border-emerald-700 shadow-2xs"
+                        : "bg-white hover:bg-stone-100 text-stone-700 border-stone-200"
+                    }`}
                   >
-                    + {CURATED_INTERESTS.length - 10} more
+                    <InterestIcon
+                      interest={label}
+                      className={`h-3.5 w-3.5 ${active ? "text-amber-300" : "text-stone-500"}`}
+                    />
+                    <span>{label}</span>
                   </button>
-                )}
-              </div>
-
-              <div>
-                <label
-                  htmlFor="customInterest"
-                  className="block text-xs font-bold uppercase tracking-wider text-stone-600 mb-1.5"
+                );
+              })}
+              {!showAllInterests && CURATED_INTERESTS.length > 10 && (
+                <button
+                  type="button"
+                  onClick={() => setShowAllInterests(true)}
+                  className="inline-flex items-center gap-1 rounded-full px-3.5 py-2 text-xs sm:text-sm font-bold text-emerald-800 bg-emerald-50 hover:bg-emerald-100 border border-emerald-200 cursor-pointer"
                 >
-                  Add Any Custom Favourites
-                </label>
-                <div className="flex gap-2">
-                  <input
-                    id="customInterest"
-                    type="text"
-                    maxLength={40}
-                    placeholder="e.g. Sylvanian Families, Gymnastics"
-                    value={customTagInput}
-                    onChange={(e) => setCustomTagInput(e.target.value)}
-                    onKeyDown={(e) => {
-                      if (e.key === "Enter") {
-                        e.preventDefault();
-                        addCustomInterest();
-                      }
-                    }}
-                    className="flex-1 min-w-0 rounded-xl border border-stone-300 bg-white px-3.5 py-2.5 text-base sm:text-sm text-stone-900 placeholder:text-stone-400 focus:border-emerald-600 focus:outline-none focus:ring-2 focus:ring-emerald-600/20"
-                  />
-                  <button
-                    type="button"
-                    onClick={addCustomInterest}
-                    className="inline-flex items-center gap-1 rounded-xl bg-stone-900 hover:bg-stone-800 text-white px-4 py-2.5 text-sm font-bold shrink-0 cursor-pointer"
-                  >
-                    <Plus className="h-4 w-4" />
-                    Add
-                  </button>
-                </div>
-              </div>
-
-              {interests.length > 0 && (
-                <div className="flex flex-wrap items-center gap-1.5 pt-1">
-                  <span className="text-xs font-semibold text-stone-500 mr-1">
-                    Selected ({interests.length}):
-                  </span>
-                  {interests.map((tag) => (
-                    <span
-                      key={tag}
-                      className="inline-flex items-center gap-1.5 rounded-full bg-amber-100/90 text-amber-950 px-3 py-1 text-xs font-bold"
-                    >
-                      <InterestIcon
-                        interest={tag}
-                        className="h-3.5 w-3.5 text-amber-800"
-                      />
-                      {tag}
-                      <button
-                        type="button"
-                        onClick={() => toggleInterest(tag)}
-                        aria-label={`Remove ${tag}`}
-                        className="ml-0.5 hover:text-rose-700 cursor-pointer"
-                      >
-                        <X className="h-3 w-3" />
-                      </button>
-                    </span>
-                  ))}
-                </div>
+                  + {CURATED_INTERESTS.length - 10} more
+                </button>
               )}
             </div>
-          )}
+
+            <div>
+              <label
+                htmlFor="customInterest"
+                className="block text-xs font-bold uppercase tracking-wider text-stone-600 mb-1.5"
+              >
+                Add Any Custom Favourites
+              </label>
+              <div className="flex gap-2">
+                <input
+                  id="customInterest"
+                  type="text"
+                  maxLength={40}
+                  placeholder="e.g. Sylvanian Families, Gymnastics"
+                  value={customTagInput}
+                  onChange={(e) => setCustomTagInput(e.target.value)}
+                  onKeyDown={(e) => {
+                    if (e.key === "Enter") {
+                      e.preventDefault();
+                      addCustomInterest();
+                    }
+                  }}
+                  className="flex-1 min-w-0 rounded-xl border border-stone-300 bg-white px-3.5 py-2.5 text-base sm:text-sm text-stone-900 placeholder:text-stone-400 focus:border-emerald-600 focus:outline-none focus:ring-2 focus:ring-emerald-600/20"
+                />
+                <button
+                  type="button"
+                  onClick={addCustomInterest}
+                  className="inline-flex items-center gap-1 rounded-xl bg-stone-900 hover:bg-stone-800 text-white px-4 py-2.5 text-sm font-bold shrink-0 cursor-pointer"
+                >
+                  <Plus className="h-4 w-4" />
+                  Add
+                </button>
+              </div>
+            </div>
+
+            {interests.length > 0 && (
+              <div className="flex flex-wrap items-center gap-1.5 pt-1">
+                <span className="text-xs font-semibold text-stone-500 mr-1">
+                  Selected ({interests.length}):
+                </span>
+                {interests.map((tag) => (
+                  <span
+                    key={tag}
+                    className="inline-flex items-center gap-1.5 rounded-full bg-amber-100/90 text-amber-950 px-3 py-1 text-xs font-bold"
+                  >
+                    <InterestIcon
+                      interest={tag}
+                      className="h-3.5 w-3.5 text-amber-800"
+                    />
+                    {tag}
+                    <button
+                      type="button"
+                      onClick={() => toggleInterest(tag)}
+                      aria-label={`Remove ${tag}`}
+                      className="ml-0.5 hover:text-rose-700 cursor-pointer"
+                    >
+                      <X className="h-3 w-3" />
+                    </button>
+                  </span>
+                ))}
+              </div>
+            )}
+          </div>
         </div>
 
         <BotProtectionFields
@@ -1214,8 +1153,8 @@ export function CreatePartyForm() {
         </button>
 
         <p className="text-[11px] text-center text-stone-500">
-          For parents & guardians (18+). Party data auto-deletes 30 days after
-          the party date.{" "}
+          For parents & guardians (18+). Party data auto-deletes{" "}
+          {DATA_RETENTION_DAYS} days after the party date.{" "}
           <Link href="/privacy" className="underline hover:text-stone-800">
             Privacy Notice
           </Link>{" "}

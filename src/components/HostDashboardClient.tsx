@@ -16,6 +16,7 @@ import {
   ExternalLink,
   Eye,
   FileSpreadsheet,
+  Heart,
   ImagePlus,
   KeyRound,
   MapPin,
@@ -40,6 +41,7 @@ import {
   InviteShareTone,
   buildD3ReminderMessage,
   buildEveReminderMessage,
+  buildThankYouMessage,
   buildWhatsAppDeepLink,
   buildWhatsAppInviteMessage,
   formatTimeRange,
@@ -49,7 +51,7 @@ import {
 import { CURATED_INTERESTS, THEME_LIST } from "@/lib/themes";
 import { AdminPartyView, ThemeId } from "@/lib/types";
 
-type MessageScenario = "invite" | "d3" | "eve";
+type MessageScenario = "invite" | "d3" | "eve" | "thanks";
 
 interface HostDashboardClientProps {
   initialData: AdminPartyView;
@@ -121,7 +123,9 @@ export function HostDashboardClient({
       ? buildWhatsAppInviteMessage(party, publicInviteUrl, inviteTone)
       : scenario === "d3"
         ? buildD3ReminderMessage(party, publicInviteUrl)
-        : buildEveReminderMessage(party, publicInviteUrl);
+        : scenario === "eve"
+          ? buildEveReminderMessage(party, publicInviteUrl)
+          : buildThankYouMessage(party);
 
   const activeMessage = customDraft ?? defaultTemplateMessage;
 
@@ -551,7 +555,7 @@ export function HostDashboardClient({
             <span className="text-xs font-semibold text-stone-700">
               {customInviteUrl
                 ? "Using your custom uploaded invite image"
-                : "Or upload a custom Canva / JPG / PNG invite image"}
+                : "Or upload your own JPG, PNG, or WebP invite image"}
             </span>
             <div className="flex items-center gap-2">
               {customInviteUrl && (
@@ -914,7 +918,7 @@ export function HostDashboardClient({
           </p>
         </div>
 
-        <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
+        <div className="grid grid-cols-1 sm:grid-cols-2 lg:grid-cols-4 gap-2.5">
           {(
             [
               {
@@ -926,14 +930,20 @@ export function HostDashboardClient({
               {
                 id: "d3",
                 icon: BellRing,
-                title: "2. Final Numbers (3 Days Left)",
-                subtitle: "Polite nudge for RSVPs & allergies",
+                title: "2. Final Numbers",
+                subtitle: "Polite nudge 3 days before",
               },
               {
                 id: "eve",
                 icon: MapPin,
                 title: "3. Party-Eve Postcode",
-                subtitle: "Pin time & address the day before",
+                subtitle: "Pin time & address",
+              },
+              {
+                id: "thanks",
+                icon: Heart,
+                title: "4. Thank You",
+                subtitle: "Send after the party ends",
               },
             ] as const
           ).map((item) => {

@@ -1,6 +1,6 @@
 export const DEMO_PARTY_SLUG = "leo-turns-6-demo";
 export const DEMO_ADMIN_TOKEN = "demo-host-token-leo-6";
-export const DATA_RETENTION_DAYS = 30;
+export const DATA_RETENTION_DAYS = 7;
 
 // Update via `.env` (`NEXT_PUBLIC_PRIVACY_EMAIL`) or right here once your domain email forwarding is live
 export const PRIVACY_CONTACT_EMAIL =

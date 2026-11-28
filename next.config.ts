@@ -1,7 +1,24 @@
+import os from "os";
 import path from "path";
 import type { NextConfig } from "next";
 
+function getLocalNetworkDevOrigins(): string[] {
+  const origins = new Set<string>(["127.0.0.1"]);
+  const interfaces = os.networkInterfaces();
+  for (const entries of Object.values(interfaces)) {
+    for (const net of entries ?? []) {
+      if (net.family === "IPv4" && !net.internal && net.address) {
+        origins.add(net.address);
+      }
+    }
+  }
+  return Array.from(origins);
+}
+
+const isProd = process.env.NODE_ENV === "production";
+
 const nextConfig: NextConfig = {
+  allowedDevOrigins: getLocalNetworkDevOrigins(),
   cacheComponents: true,
   partialPrefetching: true,
   images: {
@@ -14,36 +31,41 @@ const nextConfig: NextConfig = {
     ],
   },
   async headers() {
+    const globalHeaders = [
+      {
+        // Sends zero Referer to any external domain (protecting /manage/[adminToken] capability URLs)
+        // while preserving same-origin Referer needed by Next.js dev asset checks on LAN IPs
+        key: "Referrer-Policy",
+        value: "same-origin",
+      },
+      {
+        key: "X-Content-Type-Options",
+        value: "nosniff",
+      },
+      {
+        key: "X-Frame-Options",
+        value: "DENY",
+      },
+      {
+        key: "Permissions-Policy",
+        value: "camera=(), microphone=(), geolocation=(), interest-cohort=()",
+      },
+      ...(isProd
+        ? [
+            {
+              key: "Strict-Transport-Security",
+              value: "max-age=63072000; includeSubDomains; preload",
+            },
+          ]
+        : []),
+    ];
+
     return [
       {
         source: "/:path*",
-        headers: [
-          {
-            // Prevents secret capability URLs (/manage/[adminToken]) from leaking in Referer headers
-            key: "Referrer-Policy",
-            value: "no-referrer",
-          },
-          {
-            key: "X-Content-Type-Options",
-            value: "nosniff",
-          },
-          {
-            key: "X-Frame-Options",
-            value: "DENY",
-          },
-          {
-            key: "Permissions-Policy",
-            value: "camera=(), microphone=(), geolocation=(), interest-cohort=()",
-          },
-          {
-            key: "Strict-Transport-Security",
-            value: "max-age=63072000; includeSubDomains; preload",
-          },
-        ],
+        headers: globalHeaders,
       },
       {
-        // Clickjacking & base/form-injection defense on all HTML/JSON routes
-        // (Image routes /api/invite-card & /api/uploads set an even stricter `default-src 'none'`)
         source: "/((?!api/invite-card|api/uploads).*)",
         headers: [
           {
