@@ -8,15 +8,18 @@
     "start": "next start",
     "lint": "eslint",
     "typecheck": "tsc --noEmit",
+    "preflight": "node scripts/preflight-check.mjs",
     "db:push": "npx supabase db push --remote"
   },
   "dependencies": {
     "@supabase/supabase-js": "^2.119.2",
+    "@vercel/analytics": "^2.0.1",
     "lucide-react": "^1.80.0",
     "next": "16.4.6",
     "react": "19.3.0",
     "react-dom": "19.3.0",
-    "server-only": "^0.0.1"
+    "server-only": "^0.0.1",
+    "sharp": "^0.35.5"
   },
   "devDependencies": {
     "@tailwindcss/turbopack": "4.3.3",

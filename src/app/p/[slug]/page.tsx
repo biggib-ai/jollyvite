@@ -1,7 +1,7 @@
 import { Suspense } from "react";
 import type { Metadata } from "next";
 import { notFound } from "next/navigation";
-import { CalendarPlus, Download, Info, MapPin, Users } from "lucide-react";
+import { CalendarPlus, CheckCircle2, Download, Info, MapPin, Users } from "lucide-react";
 import { GiftIdeasSection } from "@/components/GiftIdeasSection";
 import { GuestRsvpSection } from "@/components/GuestRsvpSection";
 import { HostRecoveryBanner } from "@/components/HostRecoveryBanner";
@@ -31,17 +31,24 @@ export async function generateMetadata({
   if (!party) {
     return {
       title: "Party Invite Not Found — Jollyvite",
+      robots: { index: false, follow: false },
     };
   }
 
   const baseUrl = getBaseUrl();
   const title = `You’re Invited: ${party.childName}’s ${getOrdinal(party.childAge)} Birthday Party`;
-  const description = `${formatUkDate(party.partyDate)} (${formatTimeRange(party.startTime, party.endTime)}) at ${party.venueName}, ${party.postcode}. Tap to RSVP in 10 seconds & view gift ideas.`;
-  const ogImageUrl = `${baseUrl}/api/invite-card/${encodeURIComponent(party.slug)}?format=og`;
+  const description = `${formatUkDate(party.partyDate)} (${formatTimeRange(party.startTime, party.endTime)}) at ${party.venueName}, ${party.postcode}. Tap to RSVP in 10 seconds.`;
+  const versionParam = encodeURIComponent(party.updatedAt);
+  const ogImageUrl = `${baseUrl}/api/invite-card/${encodeURIComponent(party.slug)}?format=og&v=${versionParam}`;
 
   return {
     title,
     description,
+    // Keep child's name, venue & postcode out of Google/Bing search indexes while preserving WhatsApp OG previews
+    robots: {
+      index: false,
+      follow: false,
+    },
     openGraph: {
       title,
       description,
@@ -83,8 +90,9 @@ async function PublicInviteContent({
     party.venueAddress,
     party.postcode
   );
+  const versionParam = encodeURIComponent(party.updatedAt);
   const calendarUrl = `/api/parties/${encodeURIComponent(party.slug)}/calendar`;
-  const cardDownloadUrl = `/api/invite-card/${encodeURIComponent(party.slug)}?download=1`;
+  const cardDownloadUrl = `/api/invite-card/${encodeURIComponent(party.slug)}?download=1&v=${versionParam}`;
   const rsvpDeadlineFormatted = party.rsvpDeadline
     ? formatUkDate(party.rsvpDeadline)
     : undefined;
@@ -94,10 +102,8 @@ async function PublicInviteContent({
       className={`flex-1 flex flex-col bg-gradient-to-b ${theme.pageBackdropClass}`}
     >
       <main className="flex-1 mx-auto w-full max-w-2xl px-4 sm:px-6 pt-5 sm:pt-8 pb-8 space-y-6">
-        {/* Auto-Recovery Bar (Visible ONLY if this device created this invite) */}
         <HostRecoveryBanner currentSlug={party.slug} />
 
-        {/* Top Joyful Attendance Pill (Privacy-safe: count only, zero names!) */}
         {party.goingChildrenCount > 0 && (
           <div className="flex justify-center">
             <span className="inline-flex items-center gap-1.5 rounded-full bg-white/90 border border-stone-200 px-3.5 py-1 text-xs font-bold text-stone-700 shadow-2xs">
@@ -109,7 +115,6 @@ async function PublicInviteContent({
           </div>
         )}
 
-        {/* Illustrated Storybook Invite Card with Envelope-Unveil & Confetti */}
         <InviteEntranceStage
           organiserName={party.organiserName}
           accentColor={theme.accentColor}
@@ -130,37 +135,47 @@ async function PublicInviteContent({
           />
         </InviteEntranceStage>
 
-        {/* Thumb-Friendly Quick Actions: Single Compact Row on Mobile & Desktop */}
-        <div className="grid grid-cols-3 gap-2 sm:gap-2.5 max-w-[450px] sm:max-w-none mx-auto w-full">
+        {/* Thumb-Friendly Primary RSVP Jump + Quick Actions */}
+        <div className="max-w-[450px] sm:max-w-none mx-auto w-full space-y-2.5">
           <a
-            href={calendarUrl}
-            className="flex flex-col sm:flex-row items-center justify-center gap-1 sm:gap-2 rounded-2xl bg-white hover:bg-stone-50 border border-stone-200/90 px-2 sm:px-4 py-3 sm:py-3.5 text-[11px] sm:text-sm font-bold text-stone-800 shadow-2xs transition-colors text-center"
+            href="#rsvp"
+            className={`w-full inline-flex items-center justify-center gap-2 rounded-2xl px-5 py-3.5 text-sm sm:text-base font-extrabold shadow-sm transition-all ${theme.buttonClass}`}
           >
-            <CalendarPlus className="h-4 w-4 text-emerald-700 shrink-0" />
-            <span>Add Calendar</span>
+            <CheckCircle2 className="h-4 w-4 shrink-0" />
+            RSVP in 10 Seconds ↓
           </a>
 
-          <a
-            href={mapsUrl}
-            target="_blank"
-            rel="noopener noreferrer"
-            className="flex flex-col sm:flex-row items-center justify-center gap-1 sm:gap-2 rounded-2xl bg-white hover:bg-stone-50 border border-stone-200/90 px-2 sm:px-4 py-3 sm:py-3.5 text-[11px] sm:text-sm font-bold text-stone-800 shadow-2xs transition-colors text-center"
-          >
-            <MapPin className="h-4 w-4 text-rose-600 shrink-0" />
-            <span>Google Maps</span>
-          </a>
+          <div className="grid grid-cols-3 gap-2 sm:gap-2.5">
+            <a
+              href={calendarUrl}
+              className="flex flex-col sm:flex-row items-center justify-center gap-1 sm:gap-2 rounded-2xl bg-white hover:bg-stone-50 border border-stone-200/90 px-2 sm:px-4 py-3 sm:py-3.5 text-[11px] sm:text-sm font-bold text-stone-800 shadow-2xs transition-colors text-center"
+            >
+              <CalendarPlus className="h-4 w-4 text-emerald-700 shrink-0" />
+              <span>Add Calendar</span>
+            </a>
 
-          <a
-            href={cardDownloadUrl}
-            download={`${party.slug}-invite.png`}
-            className="flex flex-col sm:flex-row items-center justify-center gap-1 sm:gap-2 rounded-2xl bg-white hover:bg-stone-50 border border-stone-200/90 px-2 sm:px-4 py-3 sm:py-3.5 text-[11px] sm:text-sm font-bold text-stone-800 shadow-2xs transition-colors text-center"
-          >
-            <Download className="h-4 w-4 text-amber-600 shrink-0" />
-            <span>Save Card</span>
-          </a>
+            <a
+              href={mapsUrl}
+              target="_blank"
+              rel="noopener noreferrer"
+              className="flex flex-col sm:flex-row items-center justify-center gap-1 sm:gap-2 rounded-2xl bg-white hover:bg-stone-50 border border-stone-200/90 px-2 sm:px-4 py-3 sm:py-3.5 text-[11px] sm:text-sm font-bold text-stone-800 shadow-2xs transition-colors text-center"
+            >
+              <MapPin className="h-4 w-4 text-rose-600 shrink-0" />
+              <span>Google Maps</span>
+            </a>
+
+            <a
+              href={cardDownloadUrl}
+              download={`${party.slug}-invite.png`}
+              className="flex flex-col sm:flex-row items-center justify-center gap-1 sm:gap-2 rounded-2xl bg-white hover:bg-stone-50 border border-stone-200/90 px-2 sm:px-4 py-3 sm:py-3.5 text-[11px] sm:text-sm font-bold text-stone-800 shadow-2xs transition-colors text-center"
+            >
+              <Download className="h-4 w-4 text-amber-600 shrink-0" />
+              <span>Save Card</span>
+            </a>
+          </div>
         </div>
 
-        {/* Full Readable Host Note Box (never truncated so parents don't miss parking/socks info!) */}
+        {/* Full Readable Host Note Box */}
         {party.hostNote?.trim() && (
           <div className="rounded-2xl bg-white/90 border border-stone-200/90 px-4 py-3.5 sm:px-5 sm:py-4 shadow-2xs flex items-start gap-3">
             <Info
@@ -183,6 +198,7 @@ async function PublicInviteContent({
           slug={party.slug}
           childHostName={party.childName}
           rsvpDeadlineFormatted={rsvpDeadlineFormatted}
+          hasGiftIdeas={party.interests.length > 0}
           buttonClass={theme.buttonClass}
         />
 

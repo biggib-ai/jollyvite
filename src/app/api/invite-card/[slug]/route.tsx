@@ -1,12 +1,21 @@
 import { promises as fs } from "fs";
 import path from "path";
 import { ImageResponse } from "next/og";
-import { NextRequest } from "next/server";
+import { NextRequest, NextResponse } from "next/server";
 import {
   formatTimeRange,
   formatUkDate,
   getOrdinal,
 } from "@/lib/helpers";
+import { checkRateLimit, getClientIp } from "@/lib/rate-limit";
+import {
+  detectImageMagicBytes,
+  extractLocalUploadFilename,
+  isSafeCustomInviteUrl,
+  isValidSlugFormat,
+  MAX_CUSTOM_INVITE_BYTES,
+  readResponseWithLimit,
+} from "@/lib/security";
 import { partyStore } from "@/lib/store";
 import { getThemePack } from "@/lib/themes";
 import { ThemeId } from "@/lib/types";
@@ -26,39 +35,44 @@ async function loadThemeDataUri(themeId: ThemeId): Promise<string | null> {
   }
 }
 
+/**
+ * Loads custom invite image bytes ONLY from our strict SSRF whitelist
+ * (local upload OR project Supabase Storage bucket), enforcing a 5s timeout,
+ * 5 MB byte cap, and strict magic-byte verification (never trusting upstream Content-Type).
+ */
 async function loadCustomInviteBytes(
   customUrl: string
-): Promise<{ buffer: Buffer; mime: string; ext: string } | null> {
-  try {
-    if (customUrl.startsWith("/api/uploads/")) {
-      const filename = customUrl.replace("/api/uploads/", "");
-      if (!/^[0-9a-f-]{36}\.(jpg|png|webp)$/.test(filename)) return null;
-      const ext = filename.split(".").pop() || "jpg";
-      const mime =
-        ext === "png"
-          ? "image/png"
-          : ext === "webp"
-            ? "image/webp"
-            : "image/jpeg";
-      const filePath = path.join(process.cwd(), ".data", "uploads", filename);
-      const buffer = await fs.readFile(filePath);
-      return { buffer, mime, ext };
-    }
-
-    if (customUrl.startsWith("https://")) {
-      const res = await fetch(customUrl);
-      if (!res.ok) return null;
-      const mime = res.headers.get("content-type") || "image/jpeg";
-      const ext = mime.includes("png")
-        ? "png"
-        : mime.includes("webp")
-          ? "webp"
-          : "jpg";
-      const arr = await res.arrayBuffer();
-      return { buffer: Buffer.from(arr), mime, ext };
-    }
-
+): Promise<{ bytes: Uint8Array; mime: string; ext: "jpg" | "png" | "webp" } | null> {
+  if (!isSafeCustomInviteUrl(customUrl)) {
     return null;
+  }
+
+  try {
+    const localFilename = extractLocalUploadFilename(customUrl);
+    if (localFilename) {
+      const filePath = path.join(process.cwd(), ".data", "uploads", localFilename);
+      const buffer = await fs.readFile(filePath);
+      if (buffer.byteLength > MAX_CUSTOM_INVITE_BYTES) return null;
+      const rawBytes = new Uint8Array(buffer);
+      const detected = detectImageMagicBytes(rawBytes);
+      if (!detected) return null;
+      return { bytes: rawBytes, mime: detected.mime, ext: detected.ext };
+    }
+
+    const res = await fetch(customUrl.trim(), {
+      signal: AbortSignal.timeout(5000),
+      redirect: "error",
+    });
+
+    if (!res.ok) return null;
+
+    const rawBytes = await readResponseWithLimit(res, MAX_CUSTOM_INVITE_BYTES);
+    if (!rawBytes) return null;
+
+    const detected = detectImageMagicBytes(rawBytes);
+    if (!detected) return null;
+
+    return { bytes: rawBytes, mime: detected.mime, ext: detected.ext };
   } catch {
     return null;
   }
@@ -69,32 +83,93 @@ export async function GET(
   context: { params: Promise<{ slug: string }> }
 ) {
   const { slug } = await context.params;
-  const party = await partyStore.getPublicPartyBySlug(slug);
-
-  if (!party) {
+  if (!isValidSlugFormat(slug)) {
     return new Response("Invite not found", { status: 404 });
   }
 
-  const theme = getThemePack(party.themeId);
-  const format = request.nextUrl.searchParams.get("format");
-  const isDownload = request.nextUrl.searchParams.get("download") === "1";
+  // Protect Satori CPU & Storage egress against cache-busting floods on CDN cache misses
+  const rl = await checkRateLimit({
+    namespace: "invite-card-miss",
+    identifier: getClientIp(request),
+    limit: 45,
+    windowSeconds: 300,
+  });
 
-  // If the organiser uploaded their own custom Canva/photo invite image:
+  if (!rl.allowed) {
+    return new Response("Too many requests", {
+      status: 429,
+      headers: { "Retry-After": String(rl.retryAfterSeconds) },
+    });
+  }
+
+  const party = await partyStore.getPublicPartyBySlug(slug);
+
+  if (!party) {
+    return new Response("Invite not found", {
+      status: 404,
+      headers: { "Cache-Control": "public, s-maxage=60" },
+    });
+  }
+
+  const searchParams = request.nextUrl.searchParams;
+  const format = searchParams.get("format");
+  const downloadParam = searchParams.get("download");
+  const vParam = searchParams.get("v");
+  const isDownload = downloadParam === "1";
+
+  // Defeat `?v=random` or arbitrary query-string cache-busting DoS BEFORE loading Storage or running Satori
+  const allowedKeys = new Set(["format", "download", "v"]);
+  let hasInvalidQuery = false;
+  for (const key of searchParams.keys()) {
+    if (!allowedKeys.has(key)) {
+      hasInvalidQuery = true;
+      break;
+    }
+  }
+  if (
+    (format !== null && format !== "og") ||
+    (downloadParam !== null && downloadParam !== "1") ||
+    (vParam !== null && vParam !== party.updatedAt)
+  ) {
+    hasInvalidQuery = true;
+  }
+
+  if (hasInvalidQuery) {
+    const canonical = new URL(
+      `/api/invite-card/${encodeURIComponent(party.slug)}`,
+      request.nextUrl.origin
+    );
+    if (format === "og") canonical.searchParams.set("format", "og");
+    if (isDownload) canonical.searchParams.set("download", "1");
+    canonical.searchParams.set("v", party.updatedAt);
+    return NextResponse.redirect(canonical, 307);
+  }
+
+  const theme = getThemePack(party.themeId);
+
+  const baseSecurityHeaders: Record<string, string> = {
+    "Cache-Control": "public, s-maxage=3600, stale-while-revalidate=86400",
+    "Content-Security-Policy": "default-src 'none'; frame-ancestors 'none'",
+    "X-Content-Type-Options": "nosniff",
+  };
+
   const customLoaded = party.customInviteUrl
     ? await loadCustomInviteBytes(party.customInviteUrl)
     : null;
 
-  // Direct card view / download for custom uploaded invite: serve original high-res upload
+  // Direct card view / download for custom uploaded invite: serve verified image bytes with strict CSP/nosniff
   if (customLoaded && format !== "og") {
     const customHeaders: Record<string, string> = {
+      ...baseSecurityHeaders,
       "Content-Type": customLoaded.mime,
-      "Cache-Control": "no-store",
     };
     if (isDownload) {
       customHeaders["Content-Disposition"] =
         `attachment; filename="${party.slug}-invite.${customLoaded.ext}"`;
     }
-    return new Response(new Uint8Array(customLoaded.buffer), {
+    const safeBuffer = new ArrayBuffer(customLoaded.bytes.byteLength);
+    new Uint8Array(safeBuffer).set(customLoaded.bytes);
+    return new Response(safeBuffer, {
       status: 200,
       headers: customHeaders,
     });
@@ -102,7 +177,7 @@ export async function GET(
 
   const customDataUri =
     customLoaded && customLoaded.mime !== "image/webp"
-      ? `data:${customLoaded.mime};base64,${customLoaded.buffer.toString("base64")}`
+      ? `data:${customLoaded.mime};base64,${Buffer.from(customLoaded.bytes).toString("base64")}`
       : null;
 
   const bgDataUri = await loadThemeDataUri(theme.id);
@@ -112,7 +187,7 @@ export async function GET(
   const ordinalAge = getOrdinal(party.childAge);
 
   const headers: Record<string, string> = {
-    "Cache-Control": "no-store",
+    ...baseSecurityHeaders,
   };
   if (isDownload) {
     headers["Content-Disposition"] =
@@ -136,7 +211,6 @@ export async function GET(
             fontFamily: "Georgia, serif",
           }}
         >
-          {/* Left Invite Summary */}
           <div
             style={{
               display: "flex",
@@ -212,11 +286,10 @@ export async function GET(
                 fontFamily: "sans-serif",
               }}
             >
-              Tap to RSVP in 10 seconds & view gift ideas →
+              Tap to RSVP in 10 seconds →
             </div>
           </div>
 
-          {/* Right Miniature Card Preview (Custom upload OR Watercolour theme) */}
           <div
             style={{
               width: "368px",
@@ -348,7 +421,6 @@ export async function GET(
           />
         ) : null}
 
-        {/* Safe-zone Typography Overlay */}
         <div
           style={{
             position: "relative",

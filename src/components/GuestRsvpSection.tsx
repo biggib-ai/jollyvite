@@ -1,8 +1,12 @@
 "use client";
 
 import React, { useState } from "react";
+import Link from "next/link";
 import { CalendarPlus, Check, CheckCircle2, Gift, Lock, Send } from "lucide-react";
 import { RsvpStatusBadgeIcon } from "@/components/BrandIcons";
+import { BotProtectionFields } from "@/components/TurnstileField";
+import { trackJollyviteEvent } from "@/lib/analytics";
+import { DATA_RETENTION_DAYS } from "@/lib/constants";
 import { COMMON_ALLERGIES } from "@/lib/themes";
 import { RsvpStatus, SiblingsCount } from "@/lib/types";
 
@@ -10,6 +14,7 @@ interface GuestRsvpSectionProps {
   slug: string;
   childHostName: string;
   rsvpDeadlineFormatted?: string;
+  hasGiftIdeas?: boolean;
   buttonClass: string;
 }
 
@@ -17,6 +22,7 @@ export function GuestRsvpSection({
   slug,
   childHostName,
   rsvpDeadlineFormatted,
+  hasGiftIdeas = false,
   buttonClass,
 }: GuestRsvpSectionProps) {
   const [status, setStatus] = useState<RsvpStatus>("going");
@@ -25,13 +31,21 @@ export function GuestRsvpSection({
   const [siblingsCount, setSiblingsCount] = useState<SiblingsCount>(0);
   const [allergies, setAllergies] = useState<string[]>([]);
   const [dietaryNote, setDietaryNote] = useState("");
+  const [allergyConsent, setAllergyConsent] = useState(false);
   const [messageToHost, setMessageToHost] = useState("");
+  const [honeypot, setHoneypot] = useState("");
+  const [turnstileToken, setTurnstileToken] = useState("");
 
   const [submitting, setSubmitting] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [submittedStatus, setSubmittedStatus] = useState<RsvpStatus | null>(
     null
   );
+  const [isDemoPreview, setIsDemoPreview] = useState(false);
+
+  const hasAllergyOrDietaryData =
+    status !== "declined" &&
+    (allergies.length > 0 || dietaryNote.trim().length > 0);
 
   function toggleAllergy(item: string) {
     setAllergies((prev) =>
@@ -42,6 +56,14 @@ export function GuestRsvpSection({
   async function handleSubmit(e: React.FormEvent) {
     e.preventDefault();
     setError(null);
+
+    if (hasAllergyOrDietaryData && !allergyConsent) {
+      setError(
+        "Please tick the consent box below so we can share your child’s allergy or dietary details with the organiser."
+      );
+      return;
+    }
+
     setSubmitting(true);
 
     try {
@@ -55,18 +77,30 @@ export function GuestRsvpSection({
           siblingsCount: status === "going" ? siblingsCount : 0,
           allergies: status === "declined" ? [] : allergies,
           dietaryNote: status === "declined" ? "" : dietaryNote,
+          allergyConsent: hasAllergyOrDietaryData ? allergyConsent : undefined,
           messageToHost,
+          website: honeypot,
+          turnstileToken: turnstileToken || undefined,
         }),
       });
 
-      const data = (await res.json()) as { ok?: boolean; error?: string };
+      const data = (await res.json()) as {
+        ok?: boolean;
+        demo?: boolean;
+        error?: string;
+      };
       if (!res.ok || !data.ok) {
         setError(data.error || "Could not send RSVP. Please try again.");
         setSubmitting(false);
         return;
       }
 
+      setIsDemoPreview(Boolean(data.demo));
       setSubmittedStatus(status);
+      trackJollyviteEvent("rsvp_submitted", {
+        status,
+        demo: Boolean(data.demo),
+      });
     } catch {
       setError("Network error — please try again.");
     } finally {
@@ -91,13 +125,13 @@ export function GuestRsvpSection({
               : `Thanks for letting us know, ${parentName}`}
         </h2>
         <p className="text-sm sm:text-base text-stone-600 max-w-md mx-auto">
-          {submittedStatus === "going"
-            ? `${childHostName}’s organiser has received your RSVP${
-                allergies.length > 0 || dietaryNote.trim()
-                  ? " and dietary notes privately"
-                  : ""
-              }.`
-            : "Your response has been sent privately to the party organiser."}
+          {isDemoPreview
+            ? "Interactive demo preview complete! (Demo RSVPs aren’t saved publicly — create a free invite below to try your own party.)"
+            : submittedStatus === "going"
+              ? `${childHostName}’s organiser has received your RSVP${
+                  hasAllergyOrDietaryData ? " and dietary notes privately" : ""
+                }.`
+              : "Your response has been sent privately to the party organiser."}
         </p>
 
         <div className="flex flex-wrap items-center justify-center gap-2.5 pt-2">
@@ -110,13 +144,15 @@ export function GuestRsvpSection({
                 <CalendarPlus className="h-4 w-4" />
                 Add to Calendar
               </a>
-              <a
-                href="#gifts"
-                className="inline-flex items-center gap-2 rounded-2xl bg-amber-100 hover:bg-amber-200/80 text-amber-950 border border-amber-300 px-4 py-3 text-sm font-bold"
-              >
-                <Gift className="h-4 w-4 text-amber-800" />
-                View Gift Ideas
-              </a>
+              {hasGiftIdeas && (
+                <a
+                  href="#gifts"
+                  className="inline-flex items-center gap-2 rounded-2xl bg-amber-100 hover:bg-amber-200/80 text-amber-950 border border-amber-300 px-4 py-3 text-sm font-bold"
+                >
+                  <Gift className="h-4 w-4 text-amber-800" />
+                  View Gift Ideas
+                </a>
+              )}
             </>
           )}
           <button
@@ -124,6 +160,9 @@ export function GuestRsvpSection({
             onClick={() => {
               setSubmittedStatus(null);
               setChildName("");
+              setAllergies([]);
+              setDietaryNote("");
+              setAllergyConsent(false);
               setMessageToHost("");
             }}
             className="rounded-2xl border border-stone-300 bg-white hover:bg-stone-50 px-4 py-3 text-xs sm:text-sm font-bold text-stone-700 cursor-pointer"
@@ -157,7 +196,7 @@ export function GuestRsvpSection({
         </span>
       </div>
 
-      <form onSubmit={handleSubmit} className="space-y-5">
+      <form onSubmit={handleSubmit} className="relative space-y-5">
         {/* Status Selector */}
         <div>
           <label className="block text-xs font-bold uppercase tracking-wider text-stone-600 mb-2">
@@ -309,6 +348,25 @@ export function GuestRsvpSection({
                 onChange={(e) => setDietaryNote(e.target.value)}
                 className="mt-2 w-full rounded-xl border border-stone-300 bg-white px-3.5 py-2.5 text-base sm:text-sm text-stone-900 placeholder:text-stone-400 focus:border-emerald-600 focus:outline-none"
               />
+
+              {/* UK GDPR Art. 9 Explicit Health/Allergy Consent Checkbox (shown when allergy/dietary data is entered) */}
+              {hasAllergyOrDietaryData && (
+                <label className="mt-2.5 flex items-start gap-2.5 rounded-xl bg-rose-50/90 border border-rose-200 p-3 text-xs text-stone-800 cursor-pointer">
+                  <input
+                    type="checkbox"
+                    checked={allergyConsent}
+                    onChange={(e) => setAllergyConsent(e.target.checked)}
+                    className="mt-0.5 h-4 w-4 rounded border-rose-300 accent-rose-700 shrink-0"
+                  />
+                  <span className="leading-relaxed">
+                    <strong>Parent/carer consent:</strong> Please share these
+                    allergy or dietary details privately with the party
+                    organiser (auto-deleted {DATA_RETENTION_DAYS} days after the
+                    party; please also confirm severe allergies directly with
+                    the host).
+                  </span>
+                </label>
+              )}
             </div>
           </>
         )}
@@ -327,13 +385,19 @@ export function GuestRsvpSection({
             placeholder={
               status === "declined"
                 ? "e.g. So sorry to miss it — have the best birthday!"
-                : `e.g. Can’t wait! Thanks so much for inviting us.`
+                : "e.g. Can’t wait! Thanks so much for inviting us."
             }
             value={messageToHost}
             onChange={(e) => setMessageToHost(e.target.value)}
             className="w-full rounded-xl border border-stone-300 px-3.5 py-2.5 text-base sm:text-sm text-stone-900 placeholder:text-stone-400 focus:border-emerald-600 focus:outline-none"
           />
         </div>
+
+        <BotProtectionFields
+          honeypotValue={honeypot}
+          onHoneypotChange={setHoneypot}
+          onTurnstileToken={setTurnstileToken}
+        />
 
         {error && (
           <div className="rounded-xl bg-rose-50 border border-rose-200 px-4 py-3 text-sm font-medium text-rose-800">
@@ -349,6 +413,18 @@ export function GuestRsvpSection({
           <Send className="h-4 w-4" />
           {submitting ? "Sending RSVP…" : "Send RSVP"}
         </button>
+
+        <p className="text-[11px] text-center text-stone-500 leading-relaxed">
+          For parents/carers (18+). RSVPs are visible only to the organiser and
+          automatically deleted {DATA_RETENTION_DAYS} days after the party.{" "}
+          <Link href="/privacy" className="underline hover:text-stone-800">
+            Privacy
+          </Link>{" "}
+          •{" "}
+          <Link href="/terms" className="underline hover:text-stone-800">
+            Terms
+          </Link>
+        </p>
       </form>
     </section>
   );

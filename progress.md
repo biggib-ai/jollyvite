@@ -2,6 +2,27 @@
 
 > 세션이 끝날 때마다 최신 기록을 맨 위에 추가한다.
 
+## 2026-11-28 (세션 6 — 배포 전 필수 보안 패치 7종 추가 구현 · UI/CRO 고도화 · 배포 직전 게이트 & 백로그 설치)
+- **완료:**
+  - **추가 필수 보안 패치 7종 완료:** (1) `next.config.ts` 전역 보안 헤더(`Referrer-Policy: no-referrer`, 클릭재킹 차단 `X-Frame-Options: DENY` & `frame-ancestors 'none'`, `nosniff`, `HSTS`), (2) `invite-card` 임의 `?v=` 캐시 무력화 `307` 정규화 차단 + IP Rate Limit 및 `.ics` CDN 캐싱, (3) 32KB JSON 바디 상한·배열 개수 상한(`interests` 20개, `allergies` 15개)·날짜/시간 정규식 검증, (4) `/api/manage/[adminToken]` UUID 선검증 + `PATCH`/`DELETE` Rate Limit, (5) 일일 Cron에 24시간 경과 미연결 고아 업로드 이미지 자동 청소 추가, (6) `sharp` 연동으로 커스텀 업로드 사진의 EXIF·집 GPS 좌표 메타데이터 100% 제거 및 픽셀 폭탄 방어, (7) 플랫폼 신뢰 IP 헤더 우선 추출 및 원격 Supabase `REVOKE ALL ... FROM anon, authenticated` 마이그레이션 반영.
+  - **UI/CRO 점검 및 실전 개선:** `/create` 선택 항목 4종 접기(Progressive Disclosure)로 체감 입력 피로도 축소, `/p/[slug]` 모바일 상단에 `RSVP in 10 Seconds ↓` 원탭 버튼 배치, `/manage/[adminToken]`에 케이터링/파티룸 제출용 **CSV 내보내기(수식 인젝션 방어 포함) · 인쇄 버튼 · 중복/철회 RSVP 개별 삭제 · 관리 링크 원탭 복사** 추가.
+  - **배포 직전 게이트 & 선택 백로그 리마인더 구축:** `npm run preflight`(`scripts/preflight-check.mjs`), `POST_LAUNCH_BACKLOG.md`, `LAUNCH_GUIDE.md`, `GEMINI.md` 최종 점검 규칙 연동 완료.
+  - `npm run db:push`, `npm run typecheck`, `npm run lint`, `npm run build`, `npm run preflight` 모두 정상 통과 확인.
+- **결정 사항 (수익화 전략):** Google AdSense는 저단가·브랜드 훼손·UK PECR 쿠키 배너 유발로 배제하고, **무료 핵심 바이럴 + Amazon UK 제휴 → £2.99–£4.99 단건 업셀("Party Plus") → 네이티브 UK 파티 스폰서** 순으로 단계 확장(`POST_LAUNCH_BACKLOG.md` 기록).
+- **다음 할 일:** 도메인 및 `privacy@...` 이메일 포워딩 개통 후 `npm run preflight` 최종 확인 및 Netlify(또는 Vercel) 실배포 + `CRON_SECRET` / Upstash Redis 연결.
+
+## 2026-11-28 (세션 5 — 프리런칭 P0 보안 · UK GDPR · 요금폭탄 · 운영 패치 5종 완료)
+- **완료:**
+  - **패치 1 (SSRF/XSS 차단):** `src/lib/security.ts` 화이트리스트로 로컬 업로드 및 본인 Supabase Storage 공개 버킷 경로만 허용. `invite-card`에서 5초 타임아웃·5MB 상한·매직바이트 재검증 및 `CSP: default-src 'none'`, `X-Content-Type-Options: nosniff` 적용.
+  - **패치 2 (데모 보호 & 검색 차단):** 데모 토큰 `PATCH`/`DELETE` `403` 차단 및 `HostDashboardClient.tsx` 읽기 전용 배너 표시, 데모 RSVP는 DB 누적 없이 목업 성공 반환, `/p/[slug]`에 `robots: { index: false, follow: false }` 적용.
+  - **패치 3 (요금폭탄 & 봇 방어):** `src/lib/rate-limit.ts`(Upstash Redis REST + 메모리 슬라이딩 윈도우 폴백)로 업로드(10/h), 파티 생성(5/h, 이메일 포함 시 3/d 별도), RSVP(15/10m) 제한 적용 + 숨김 Honeypot 및 선택형 Cloudflare Turnstile(`TurnstileField.tsx`) 연동.
+  - **패치 4 (UK GDPR):** `/privacy`, `/terms` 페이지 생성 및 `SiteFooter.tsx` 연결, 알레르기 입력 시 UK GDPR Art.9 명시적 보호자 동의 체크박스 강제, 호스트 2단계 즉시 삭제(`DELETE /api/manage/[adminToken]` — DB cascade + Supabase Storage 파일 동시 삭제), 30일 자동 만료 정리 Cron(`vercel.json`, `GET /api/cron/cleanup-expired` + `CRON_SECRET` 타이밍 안전 검증, `idx_parties_party_date` 원격 DB 반영) 구현.
+  - **패치 5 (운영 & UK UX):** `email.ts`에 `onboarding@resend.dev` 샌드박스 발신 경고 로그 및 UI 자가저장 안내 보강, `next/og` `s-maxage=3600` 캐싱 + `?v=updatedAt` 버저닝, `@vercel/analytics` 퍼널 이벤트 4종 연동, 선물 섹션 인접 제휴 고지 및 `/create` 선물 기본 꺼짐 + `"No presents please"` 빠른 토글 추가.
+  - `npm run typecheck`, `npm run lint`, `npm run build` 에러·경고 0건 검증 완료.
+- **오류 수정 기록 (Self-Annealing):**
+  - `TurnstileField.tsx`에서 렌더 본문 중 `callbackRef.current` 대입 시 React 19 `react-hooks/refs` ESLint 에러 발생 → `useEffect` 내부로 이동하여 해결.
+- **다음 할 일:** 변경사항 GitHub 푸시 후 Vercel(계정 승인 시) 또는 Netlify 배포 및 환경변수(`NEXT_PUBLIC_SUPABASE_URL`, `SUPABASE_SERVICE_ROLE_KEY`, `CRON_SECRET`) 등록.
+
 ## 2026-11-27 (세션 4 — Phase 2 코드베이스 구축 완료)
 - **완료:**
   - Supabase CLI SQL 마이그레이션(`supabase/migrations/20261127000001_init_jollyvite.sql`: `parties`, `rsvps`, RLS 활성화, `party-invites` 스토리지 버킷, 데모 시드) 및 서버 전용(`server-only`) 하이브리드 스토어(`src/lib/store.ts`, `src/lib/supabase.ts`) 구현 완료.

@@ -14,10 +14,14 @@ import {
   Download,
   Edit3,
   ExternalLink,
+  Eye,
+  FileSpreadsheet,
   ImagePlus,
+  KeyRound,
   MapPin,
   MessageCircle,
   Plus,
+  Printer,
   RotateCcw,
   Send,
   ShieldCheck,
@@ -27,6 +31,11 @@ import {
   X,
 } from "lucide-react";
 import { InterestIcon } from "@/components/BrandIcons";
+import {
+  DATA_RETENTION_DAYS,
+  DEMO_ADMIN_TOKEN,
+  DEMO_PARTY_SLUG,
+} from "@/lib/constants";
 import {
   InviteShareTone,
   buildD3ReminderMessage,
@@ -54,7 +63,9 @@ export function HostDashboardClient({
   const [data, setData] = useState<AdminPartyView>(initialData);
   const [copiedKey, setCopiedKey] = useState<string | null>(null);
 
-  // Intuitive 3-scenario WhatsApp Message Helper + optional custom edit
+  const isDemoParty =
+    adminToken === DEMO_ADMIN_TOKEN || data.party.slug === DEMO_PARTY_SLUG;
+
   const [scenario, setScenario] = useState<MessageScenario>(
     initialData.rsvps.length > 0 ? "d3" : "invite"
   );
@@ -64,6 +75,18 @@ export function HostDashboardClient({
   const [editing, setEditing] = useState(false);
   const [saving, setSaving] = useState(false);
   const [saveMessage, setSaveMessage] = useState<string | null>(null);
+  const [saveError, setSaveError] = useState<string | null>(null);
+  const [uploadError, setUploadError] = useState<string | null>(null);
+
+  // Per-row guest RSVP removal state (for accidental duplicates or guest withdrawal)
+  const [confirmRsvpId, setConfirmRsvpId] = useState<string | null>(null);
+  const [removingRsvpId, setRemovingRsvpId] = useState<string | null>(null);
+
+  // 2-Step UK GDPR Instant Party Deletion state
+  const [confirmingDelete, setConfirmingDelete] = useState(false);
+  const [deleting, setDeleting] = useState(false);
+  const [deletedSuccess, setDeletedSuccess] = useState(false);
+  const [deleteError, setDeleteError] = useState<string | null>(null);
 
   // Editable party details state
   const [childName, setChildName] = useState(data.party.childName);
@@ -91,6 +114,7 @@ export function HostDashboardClient({
       ? window.location.origin
       : "http://localhost:3000";
   const publicInviteUrl = `${origin}/p/${party.slug}`;
+  const cardDownloadHref = `/api/invite-card/${encodeURIComponent(party.slug)}?download=1&v=${encodeURIComponent(party.updatedAt)}`;
 
   const defaultTemplateMessage =
     scenario === "invite"
@@ -122,18 +146,88 @@ export function HostDashboardClient({
   }
 
   function toggleInterest(tag: string) {
-    setInterests((prev) =>
-      prev.includes(tag) ? prev.filter((x) => x !== tag) : [...prev, tag]
-    );
+    setInterests((prev) => {
+      if (prev.includes(tag)) return prev.filter((x) => x !== tag);
+      if (prev.length >= 20) return prev;
+      return [...prev, tag];
+    });
   }
 
   function addCustomTag() {
     const clean = customTagInput.trim().slice(0, 40);
-    if (!clean) return;
+    if (!clean || interests.length >= 20) return;
     if (!interests.some((i) => i.toLowerCase() === clean.toLowerCase())) {
       setInterests((prev) => [...prev, clean]);
     }
     setCustomTagInput("");
+  }
+
+  function sanitizeCsvCell(raw: string | number): string {
+    const str = String(raw ?? "");
+    // Prevent CSV / Excel formula injection when opening guest exports in spreadsheets
+    const safeFormula = /^[=+\-@\t\r]/.test(str) ? `'${str}` : str;
+    return `"${safeFormula.replace(/"/g, '""')}"`;
+  }
+
+  function handleExportCsv() {
+    const header = [
+      "Child Name",
+      "Parent / Carer",
+      "Status",
+      "Extra Siblings",
+      "Total Kids in Family",
+      "Food Allergies",
+      "Dietary Note",
+      "Message to Organiser",
+    ];
+    const rows = rsvps.map((r) => [
+      r.childName,
+      r.parentName,
+      r.status === "going"
+        ? "Going"
+        : r.status === "maybe"
+          ? "Maybe"
+          : "Can't make it",
+      r.status === "going" ? r.siblingsCount : 0,
+      r.status === "going" ? 1 + (r.siblingsCount || 0) : 0,
+      r.allergies.join("; "),
+      r.dietaryNote,
+      r.messageToHost,
+    ]);
+
+    const csvBody = [header, ...rows]
+      .map((row) => row.map(sanitizeCsvCell).join(","))
+      .join("\r\n");
+
+    const blob = new Blob([`\uFEFF${csvBody}`], {
+      type: "text/csv;charset=utf-8;",
+    });
+    const url = URL.createObjectURL(blob);
+    const link = document.createElement("a");
+    link.href = url;
+    link.download = `${party.slug}-guest-allergy-list.csv`;
+    document.body.appendChild(link);
+    link.click();
+    document.body.removeChild(link);
+    URL.revokeObjectURL(url);
+  }
+
+  async function handleRemoveRsvp(rsvpId: string) {
+    if (isDemoParty) return;
+    setRemovingRsvpId(rsvpId);
+    try {
+      const res = await fetch(
+        `/api/manage/${encodeURIComponent(adminToken)}/rsvps/${encodeURIComponent(rsvpId)}`,
+        { method: "DELETE" }
+      );
+      if (res.ok) {
+        const updated = (await res.json()) as AdminPartyView;
+        setData(updated);
+        setConfirmRsvpId(null);
+      }
+    } finally {
+      setRemovingRsvpId(null);
+    }
   }
 
   async function handleCustomImageUpload(
@@ -141,7 +235,12 @@ export function HostDashboardClient({
   ) {
     const file = e.target.files?.[0];
     e.target.value = "";
-    if (!file || file.size > 5 * 1024 * 1024) return;
+    if (!file || isDemoParty) return;
+    setUploadError(null);
+    if (file.size > 5 * 1024 * 1024) {
+      setUploadError("Please choose an image under 5 MB.");
+      return;
+    }
     setUploadingImage(true);
     try {
       const form = new FormData();
@@ -150,10 +249,14 @@ export function HostDashboardClient({
         method: "POST",
         body: form,
       });
-      const json = (await res.json()) as { url?: string };
+      const json = (await res.json()) as { url?: string; error?: string };
       if (res.ok && json.url) {
         setCustomInviteUrl(json.url);
+      } else {
+        setUploadError(json.error || "Could not upload image.");
       }
+    } catch {
+      setUploadError("Network error while uploading image.");
     } finally {
       setUploadingImage(false);
     }
@@ -161,8 +264,10 @@ export function HostDashboardClient({
 
   async function handleSaveEdits(e: React.FormEvent) {
     e.preventDefault();
+    if (isDemoParty) return;
     setSaving(true);
     setSaveMessage(null);
+    setSaveError(null);
     try {
       const res = await fetch(
         `/api/manage/${encodeURIComponent(adminToken)}`,
@@ -186,26 +291,134 @@ export function HostDashboardClient({
           }),
         }
       );
-      if (res.ok) {
-        const updated = (await res.json()) as AdminPartyView;
-        setData(updated);
+      const payload = (await res.json().catch(() => ({}))) as AdminPartyView & {
+        error?: string;
+      };
+      if (res.ok && payload.party) {
+        setData(payload);
         setCustomDraft(null);
         setEditing(false);
         setSaveMessage("Party details updated!");
         setTimeout(() => setSaveMessage(null), 3000);
+      } else {
+        setSaveError(
+          payload.error || "Could not save party changes. Please try again."
+        );
       }
+    } catch {
+      setSaveError("Network error — please check your connection.");
     } finally {
       setSaving(false);
     }
   }
 
+  async function handleDeleteParty() {
+    if (isDemoParty) return;
+    setDeleting(true);
+    setDeleteError(null);
+    try {
+      const res = await fetch(
+        `/api/manage/${encodeURIComponent(adminToken)}`,
+        {
+          method: "DELETE",
+        }
+      );
+      if (!res.ok) {
+        const err = (await res.json().catch(() => ({}))) as { error?: string };
+        setDeleteError(
+          err.error || "Could not delete party right now. Please try again."
+        );
+        setDeleting(false);
+        return;
+      }
+
+      // Remove deleted party from browser localStorage auto-recovery list
+      try {
+        const raw = localStorage.getItem("jollyvite_host_parties");
+        if (raw) {
+          const parsed = JSON.parse(raw);
+          if (Array.isArray(parsed)) {
+            const filtered = parsed.filter(
+              (item) => item?.adminToken !== adminToken
+            );
+            localStorage.setItem(
+              "jollyvite_host_parties",
+              JSON.stringify(filtered)
+            );
+            window.dispatchEvent(new Event("storage"));
+          }
+        }
+      } catch {
+        // Ignore storage errors
+      }
+
+      setDeletedSuccess(true);
+      window.scrollTo({ top: 0, behavior: "smooth" });
+    } catch {
+      setDeleteError("Network error — please try again.");
+      setDeleting(false);
+    }
+  }
+
+  if (deletedSuccess) {
+    return (
+      <div className="rounded-3xl bg-white border border-stone-200 p-8 sm:p-12 text-center max-w-xl mx-auto shadow-xs space-y-4">
+        <div className="mx-auto inline-flex h-12 w-12 items-center justify-center rounded-2xl bg-emerald-100 text-emerald-800">
+          <CheckCircle2 className="h-6 w-6" />
+        </div>
+        <h1 className="font-display text-2xl sm:text-3xl font-extrabold text-stone-900">
+          Party & all guest data deleted
+        </h1>
+        <p className="text-sm sm:text-base text-stone-600 leading-relaxed">
+          {party.childName}’s invite page, all guest RSVPs, allergy notes, and
+          any uploaded images have been permanently erased from Jollyvite.
+        </p>
+        <div className="pt-2 flex flex-wrap justify-center gap-3">
+          <Link
+            href="/"
+            className="rounded-2xl border border-stone-300 bg-white hover:bg-stone-50 px-5 py-3 text-sm font-bold text-stone-800"
+          >
+            Back to Homepage
+          </Link>
+          <Link
+            href="/create"
+            className="rounded-2xl bg-emerald-700 hover:bg-emerald-800 px-5 py-3 text-sm font-bold text-white"
+          >
+            Create a New Invite
+          </Link>
+        </div>
+      </div>
+    );
+  }
+
   return (
     <div className="space-y-5 sm:space-y-6">
+      {/* Read-Only Public Demo Banner */}
+      {isDemoParty && (
+        <div className="rounded-2xl bg-sky-50 border border-sky-200 px-4 py-3 flex flex-wrap items-center justify-between gap-2 text-xs sm:text-sm text-sky-950">
+          <span className="inline-flex items-center gap-2 font-semibold">
+            <Eye className="h-4 w-4 text-sky-700 shrink-0" />
+            <span>
+              <strong>Interactive Demo Dashboard (Read-Only):</strong> Explore
+              how headcounts, allergy alerts, and WhatsApp reminders work!
+            </span>
+          </span>
+          <Link
+            href="/create"
+            className="rounded-full bg-emerald-700 hover:bg-emerald-800 text-white px-3.5 py-1 text-xs font-bold transition-colors"
+          >
+            Create Your Free Invite →
+          </Link>
+        </div>
+      )}
+
       {/* Header Summary Card */}
       <div className="rounded-3xl bg-white border border-stone-200 p-5 sm:p-7 shadow-xs flex flex-col sm:flex-row sm:items-center justify-between gap-4">
         <div className="space-y-1">
           <span className="inline-flex items-center gap-1.5 rounded-full bg-amber-100 text-amber-950 px-3 py-0.5 text-xs font-bold">
-            Organiser Dashboard • Private
+            {isDemoParty
+              ? "Sample Organiser Dashboard"
+              : "Organiser Dashboard • Private"}
           </span>
           <h1 className="font-display text-2xl sm:text-3xl font-extrabold text-stone-900 pt-1">
             {party.childName}’s {getOrdinal(party.childAge)} Birthday Party
@@ -219,15 +432,39 @@ export function HostDashboardClient({
           </p>
         </div>
 
-        <div className="grid grid-cols-2 sm:flex items-center gap-2">
-          <button
-            type="button"
-            onClick={() => setEditing((v) => !v)}
-            className="inline-flex items-center justify-center gap-1.5 rounded-xl border border-stone-300 bg-white hover:bg-stone-50 px-3.5 py-2.5 text-xs sm:text-sm font-bold text-stone-800 cursor-pointer"
-          >
-            <Edit3 className="h-4 w-4 text-stone-600 shrink-0" />
-            {editing ? "Close Editor" : "Edit Party"}
-          </button>
+        <div className="flex flex-wrap items-center gap-2 print:hidden">
+          {!isDemoParty && (
+            <>
+              <button
+                type="button"
+                onClick={() =>
+                  copyText("manageUrl", `${origin}/manage/${adminToken}`)
+                }
+                className="inline-flex items-center justify-center gap-1.5 rounded-xl border border-amber-300 bg-amber-50 hover:bg-amber-100/80 px-3 py-2.5 text-xs sm:text-sm font-bold text-amber-950 cursor-pointer"
+              >
+                {copiedKey === "manageUrl" ? (
+                  <>
+                    <Check className="h-4 w-4 text-emerald-700 shrink-0" />
+                    Manage Link Copied
+                  </>
+                ) : (
+                  <>
+                    <KeyRound className="h-4 w-4 text-amber-800 shrink-0" />
+                    Copy Manage Link
+                  </>
+                )}
+              </button>
+
+              <button
+                type="button"
+                onClick={() => setEditing((v) => !v)}
+                className="inline-flex items-center justify-center gap-1.5 rounded-xl border border-stone-300 bg-white hover:bg-stone-50 px-3.5 py-2.5 text-xs sm:text-sm font-bold text-stone-800 cursor-pointer"
+              >
+                <Edit3 className="h-4 w-4 text-stone-600 shrink-0" />
+                {editing ? "Close Editor" : "Edit Party"}
+              </button>
+            </>
+          )}
 
           <Link
             href={`/p/${party.slug}`}
@@ -246,8 +483,8 @@ export function HostDashboardClient({
         </div>
       )}
 
-      {/* Collapsible Edit Party Form */}
-      {editing && (
+      {/* Collapsible Edit Party Form (Non-Demo Only) */}
+      {editing && !isDemoParty && (
         <form
           onSubmit={handleSaveEdits}
           className="rounded-3xl bg-white border-2 border-emerald-600/40 p-5 sm:p-7 shadow-sm space-y-4"
@@ -344,6 +581,10 @@ export function HostDashboardClient({
               </label>
             </div>
           </div>
+
+          {uploadError && (
+            <p className="text-xs font-semibold text-rose-700">{uploadError}</p>
+          )}
 
           <div className="grid grid-cols-1 sm:grid-cols-3 gap-3.5">
             <div className="min-w-0">
@@ -451,7 +692,7 @@ export function HostDashboardClient({
 
           <div className="space-y-2">
             <label className="block text-xs font-bold uppercase text-stone-600">
-              Favourites / Gift Idea Tags
+              Favourites / Gift Idea Tags (Optional)
             </label>
             <div className="flex flex-wrap gap-1.5">
               {CURATED_INTERESTS.map((label) => {
@@ -524,6 +765,12 @@ export function HostDashboardClient({
             )}
           </div>
 
+          {saveError && (
+            <div className="rounded-xl bg-rose-50 border border-rose-200 px-3.5 py-2.5 text-xs sm:text-sm font-semibold text-rose-800">
+              {saveError}
+            </div>
+          )}
+
           <div className="flex justify-end gap-2 pt-2">
             <button
               type="submit"
@@ -592,7 +839,8 @@ export function HostDashboardClient({
               </h2>
               <p className="text-xs sm:text-sm text-rose-800">
                 Keep handy when ordering birthday cake, platters, and party
-                bags.
+                bags — always double-check severe allergies directly with
+                parents.
               </p>
             </div>
           </div>
@@ -655,7 +903,7 @@ export function HostDashboardClient({
       )}
 
       {/* Effortless 3-Step WhatsApp Message & Reminder Builder */}
-      <section className="rounded-3xl bg-white border border-stone-200 p-5 sm:p-6 shadow-xs space-y-4">
+      <section className="rounded-3xl bg-white border border-stone-200 p-5 sm:p-6 shadow-xs space-y-4 print:hidden">
         <div>
           <h2 className="font-display text-lg sm:text-xl font-bold text-stone-900">
             WhatsApp Messages & Reminders
@@ -666,7 +914,6 @@ export function HostDashboardClient({
           </p>
         </div>
 
-        {/* 3 Clear Tap-Friendly Scenario Cards */}
         <div className="grid grid-cols-1 sm:grid-cols-3 gap-2.5">
           {(
             [
@@ -726,7 +973,6 @@ export function HostDashboardClient({
           })}
         </div>
 
-        {/* Sub-toggle shown ONLY when "1. Send Invite" is selected */}
         {scenario === "invite" && (
           <div className="flex flex-wrap items-center justify-between gap-2 rounded-2xl bg-stone-50 border border-stone-200/80 px-3.5 py-2.5">
             <span className="text-xs font-semibold text-stone-700">
@@ -761,7 +1007,6 @@ export function HostDashboardClient({
           </div>
         )}
 
-        {/* Editable WhatsApp Message Box */}
         <div className="space-y-1.5">
           <div className="flex items-center justify-between px-1">
             <label
@@ -790,7 +1035,6 @@ export function HostDashboardClient({
           />
         </div>
 
-        {/* Primary Send / Copy Actions */}
         <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5">
           <a
             href={buildWhatsAppDeepLink(activeMessage)}
@@ -821,7 +1065,6 @@ export function HostDashboardClient({
           </button>
         </div>
 
-        {/* Secondary Handy Links */}
         <div className="flex flex-wrap items-center justify-between gap-2 pt-1 border-t border-stone-100 text-xs">
           <button
             type="button"
@@ -835,23 +1078,48 @@ export function HostDashboardClient({
           </button>
 
           <a
-            href={`/api/invite-card/${encodeURIComponent(party.slug)}?download=1`}
+            href={cardDownloadHref}
             download={`${party.slug}-invite.png`}
             className="inline-flex items-center gap-1.5 font-bold text-emerald-800 hover:text-emerald-950 py-1"
           >
             <Download className="h-3.5 w-3.5" />
-            Download Printable Invite (PNG)
+            Download Printable Invite
           </a>
         </div>
       </section>
 
-      {/* Guest Responses: Mobile Cards (<sm) + Desktop Table (sm+) */}
+      {/* Guest Responses: Mobile Cards (<sm) + Desktop Table (sm+) + Venue CSV/Print */}
       <section className="rounded-3xl bg-white border border-stone-200 p-5 sm:p-6 shadow-xs space-y-4">
-        <div className="flex items-center justify-between">
-          <h2 className="font-display text-lg sm:text-xl font-bold text-stone-900">
-            Guest Responses ({rsvps.length})
-          </h2>
-          <span className="text-xs text-stone-500">Newest first</span>
+        <div className="flex flex-wrap items-center justify-between gap-2.5">
+          <div>
+            <h2 className="font-display text-lg sm:text-xl font-bold text-stone-900">
+              Guest Responses ({rsvps.length})
+            </h2>
+            <p className="text-xs text-stone-500">
+              Newest first • Handy for venue catering & party bags
+            </p>
+          </div>
+
+          {rsvps.length > 0 && (
+            <div className="flex items-center gap-2 print:hidden">
+              <button
+                type="button"
+                onClick={handleExportCsv}
+                className="inline-flex items-center gap-1.5 rounded-xl border border-stone-300 bg-white hover:bg-stone-50 px-3 py-2 text-xs font-bold text-stone-800 cursor-pointer"
+              >
+                <FileSpreadsheet className="h-3.5 w-3.5 text-emerald-700 shrink-0" />
+                Export CSV
+              </button>
+              <button
+                type="button"
+                onClick={() => window.print()}
+                className="inline-flex items-center gap-1.5 rounded-xl border border-stone-300 bg-white hover:bg-stone-50 px-3 py-2 text-xs font-bold text-stone-800 cursor-pointer"
+              >
+                <Printer className="h-3.5 w-3.5 text-stone-600 shrink-0" />
+                Print List
+              </button>
+            </div>
+          )}
         </div>
 
         {rsvps.length === 0 ? (
@@ -864,7 +1132,6 @@ export function HostDashboardClient({
           </div>
         ) : (
           <>
-            {/* Mobile Stacked Cards (Thumb-friendly, zero horizontal scrolling!) */}
             <div className="sm:hidden space-y-3">
               {rsvps.map((r) => (
                 <div
@@ -933,11 +1200,46 @@ export function HostDashboardClient({
                       “{r.messageToHost}”
                     </p>
                   )}
+
+                  {!isDemoParty && (
+                    <div className="pt-1 border-t border-stone-100 flex justify-end print:hidden">
+                      {confirmRsvpId === r.id ? (
+                        <div className="inline-flex items-center gap-2 text-xs">
+                          <span className="text-rose-800 font-semibold">
+                            Remove {r.childName}?
+                          </span>
+                          <button
+                            type="button"
+                            disabled={removingRsvpId === r.id}
+                            onClick={() => handleRemoveRsvp(r.id)}
+                            className="rounded-lg bg-rose-700 text-white px-2.5 py-1 font-bold cursor-pointer disabled:opacity-60"
+                          >
+                            {removingRsvpId === r.id ? "…" : "Yes"}
+                          </button>
+                          <button
+                            type="button"
+                            onClick={() => setConfirmRsvpId(null)}
+                            className="rounded-lg border border-stone-300 bg-white px-2 py-1 font-semibold text-stone-700 cursor-pointer"
+                          >
+                            No
+                          </button>
+                        </div>
+                      ) : (
+                        <button
+                          type="button"
+                          onClick={() => setConfirmRsvpId(r.id)}
+                          className="inline-flex items-center gap-1 text-[11px] font-semibold text-stone-400 hover:text-rose-700 cursor-pointer"
+                        >
+                          <Trash2 className="h-3 w-3" />
+                          Remove
+                        </button>
+                      )}
+                    </div>
+                  )}
                 </div>
               ))}
             </div>
 
-            {/* Desktop / Tablet Table */}
             <div className="hidden sm:block overflow-x-auto">
               <table className="w-full text-left border-collapse">
                 <thead>
@@ -947,6 +1249,11 @@ export function HostDashboardClient({
                     <th className="py-2.5 px-3">Siblings</th>
                     <th className="py-2.5 px-3">Allergies / Dietary</th>
                     <th className="py-2.5 pl-3">Note</th>
+                    {!isDemoParty && (
+                      <th className="py-2.5 pl-2 text-right print:hidden">
+                        Action
+                      </th>
+                    )}
                   </tr>
                 </thead>
                 <tbody className="divide-y divide-stone-100 text-sm">
@@ -1007,6 +1314,38 @@ export function HostDashboardClient({
                       <td className="py-3.5 pl-3 text-xs text-stone-600 max-w-xs">
                         {r.messageToHost || "—"}
                       </td>
+                      {!isDemoParty && (
+                        <td className="py-3.5 pl-2 text-right whitespace-nowrap print:hidden">
+                          {confirmRsvpId === r.id ? (
+                            <span className="inline-flex items-center gap-1.5 text-xs">
+                              <button
+                                type="button"
+                                disabled={removingRsvpId === r.id}
+                                onClick={() => handleRemoveRsvp(r.id)}
+                                className="rounded-lg bg-rose-700 text-white px-2 py-1 font-bold cursor-pointer disabled:opacity-60"
+                              >
+                                {removingRsvpId === r.id ? "…" : "Delete"}
+                              </button>
+                              <button
+                                type="button"
+                                onClick={() => setConfirmRsvpId(null)}
+                                className="rounded-lg border border-stone-300 bg-white px-2 py-1 font-semibold text-stone-700 cursor-pointer"
+                              >
+                                Cancel
+                              </button>
+                            </span>
+                          ) : (
+                            <button
+                              type="button"
+                              onClick={() => setConfirmRsvpId(r.id)}
+                              title="Remove duplicate or withdrawn RSVP"
+                              className="inline-flex items-center gap-1 text-xs font-semibold text-stone-400 hover:text-rose-700 cursor-pointer"
+                            >
+                              <Trash2 className="h-3.5 w-3.5" />
+                            </button>
+                          )}
+                        </td>
+                      )}
                     </tr>
                   ))}
                 </tbody>
@@ -1015,6 +1354,73 @@ export function HostDashboardClient({
           </>
         )}
       </section>
+
+      {/* UK GDPR Instant Data Erasure Control (Hidden on Public Demo) */}
+      {!isDemoParty && (
+        <section className="rounded-3xl bg-stone-100/80 border border-stone-200 p-5 sm:p-6 space-y-3 print:hidden">
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+            <div>
+              <h2 className="font-display text-base sm:text-lg font-bold text-stone-900">
+                Privacy & Party Data Control
+              </h2>
+              <p className="text-xs sm:text-sm text-stone-600 mt-0.5">
+                All party details, guest RSVPs, and allergy notes are
+                automatically erased {DATA_RETENTION_DAYS} days after the party
+                date — or you can delete everything immediately below.
+              </p>
+            </div>
+
+            {!confirmingDelete && (
+              <button
+                type="button"
+                onClick={() => setConfirmingDelete(true)}
+                className="inline-flex items-center justify-center gap-1.5 rounded-xl border border-rose-300 bg-white hover:bg-rose-50 text-rose-800 px-4 py-2.5 text-xs sm:text-sm font-bold shrink-0 cursor-pointer transition-colors"
+              >
+                <Trash2 className="h-4 w-4 shrink-0" />
+                Delete Party & All Guest Data
+              </button>
+            )}
+          </div>
+
+          {confirmingDelete && (
+            <div className="rounded-2xl bg-rose-50 border border-rose-300 p-4 space-y-3">
+              <p className="text-xs sm:text-sm font-semibold text-rose-950">
+                Are you sure? This permanently deletes {party.childName}’s
+                invite link, all {rsvps.length} guest{" "}
+                {rsvps.length === 1 ? "RSVP" : "RSVPs"}, allergy notes, and any
+                uploaded invite image. This cannot be undone.
+              </p>
+              {deleteError && (
+                <p className="text-xs font-bold text-rose-800">{deleteError}</p>
+              )}
+              <div className="flex flex-wrap items-center gap-2.5">
+                <button
+                  type="button"
+                  disabled={deleting}
+                  onClick={handleDeleteParty}
+                  className="inline-flex items-center gap-1.5 rounded-xl bg-rose-700 hover:bg-rose-800 disabled:opacity-60 text-white px-4 py-2.5 text-xs sm:text-sm font-bold cursor-pointer"
+                >
+                  <Trash2 className="h-4 w-4" />
+                  {deleting
+                    ? "Deleting Everything…"
+                    : "Yes, Permanently Delete Everything"}
+                </button>
+                <button
+                  type="button"
+                  disabled={deleting}
+                  onClick={() => {
+                    setConfirmingDelete(false);
+                    setDeleteError(null);
+                  }}
+                  className="rounded-xl border border-stone-300 bg-white hover:bg-stone-50 px-4 py-2.5 text-xs sm:text-sm font-bold text-stone-700 cursor-pointer"
+                >
+                  Cancel
+                </button>
+              </div>
+            </div>
+          )}
+        </section>
+      )}
     </div>
   );
 }

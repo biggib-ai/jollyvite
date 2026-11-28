@@ -1,7 +1,21 @@
 import { promises as fs } from "fs";
 import path from "path";
 import crypto from "crypto";
-import { getSupabaseServerClient } from "./supabase";
+import {
+  DATA_RETENTION_DAYS,
+  DEMO_ADMIN_TOKEN,
+  DEMO_PARTY_SLUG,
+} from "./constants";
+import {
+  extractLocalUploadFilename,
+  extractSupabaseStorageObjectPath,
+  isValidAdminTokenFormat,
+  isValidSlugFormat,
+  isValidUuid,
+  MAX_ALLERGY_TAGS,
+  MAX_INTEREST_TAGS,
+} from "./security";
+import { getSupabaseServerClient, INVITE_STORAGE_BUCKET } from "./supabase";
 import {
   AdminPartyView,
   CreatePartyInput,
@@ -16,6 +30,8 @@ import {
   UpdatePartyInput,
 } from "./types";
 
+export { DEMO_ADMIN_TOKEN, DEMO_PARTY_SLUG };
+
 export interface PartyStore {
   getPublicPartyBySlug(slug: string): Promise<PublicParty | null>;
   getPartyByAdminToken(adminToken: string): Promise<AdminPartyView | null>;
@@ -24,6 +40,14 @@ export interface PartyStore {
     adminToken: string,
     patch: UpdatePartyInput
   ): Promise<AdminPartyView | null>;
+  deletePartyByAdminToken(adminToken: string): Promise<boolean>;
+  deleteRsvpByAdminToken(
+    adminToken: string,
+    rsvpId: string
+  ): Promise<AdminPartyView | null>;
+  cleanupExpiredParties(
+    retentionDays?: number
+  ): Promise<{ deletedCount: number; deletedOrphanFiles: number }>;
   submitRsvp(slug: string, input: CreateRsvpInput): Promise<Rsvp | null>;
 }
 
@@ -67,9 +91,6 @@ interface RsvpRow {
   message_to_host: string;
   created_at: string;
 }
-
-export const DEMO_PARTY_SLUG = "leo-turns-6-demo";
-export const DEMO_ADMIN_TOKEN = "demo-host-token-leo-6";
 
 function createInitialSeedData(): LocalDbSchema {
   const demoPartyId = "party-demo-leo-6";
@@ -209,6 +230,47 @@ async function writeDb(data: LocalDbSchema): Promise<void> {
   }
 }
 
+async function removeCustomInviteAssets(
+  urls: Array<string | null | undefined>
+): Promise<void> {
+  const supabasePaths: string[] = [];
+  const localFilenames: string[] = [];
+
+  for (const url of urls) {
+    if (!url) continue;
+    const sbTarget = extractSupabaseStorageObjectPath(url);
+    if (sbTarget) {
+      supabasePaths.push(sbTarget.objectPath);
+      continue;
+    }
+    const localName = extractLocalUploadFilename(url);
+    if (localName) {
+      localFilenames.push(localName);
+    }
+  }
+
+  if (supabasePaths.length > 0) {
+    const supabase = getSupabaseServerClient();
+    if (supabase) {
+      await supabase.storage
+        .from(INVITE_STORAGE_BUCKET)
+        .remove(supabasePaths)
+        .catch(() => {});
+    }
+  }
+
+  for (const fname of localFilenames) {
+    const fullPath = path.join(DATA_DIR, "uploads", fname);
+    await fs.unlink(fullPath).catch(() => {});
+  }
+}
+
+function getCutoffDateIso(retentionDays: number): string {
+  const cutoff = new Date();
+  cutoff.setUTCDate(cutoff.getUTCDate() - retentionDays);
+  return cutoff.toISOString().split("T")[0];
+}
+
 function slugifyParty(childName: string, childAge: number): string {
   const cleanName = childName
     .toLowerCase()
@@ -315,14 +377,23 @@ function mapRowToRsvp(row: RsvpRow): Rsvp {
   };
 }
 
+const ORPHAN_UPLOAD_GRACE_MS = 24 * 60 * 60 * 1000; // 24 hours
+
 function sanitizeInterests(interests: string[]): string[] {
   return Array.from(
     new Set(interests.map((tag) => tag.trim().slice(0, 40)).filter(Boolean))
-  );
+  ).slice(0, MAX_INTEREST_TAGS);
+}
+
+function sanitizeAllergies(allergies: string[]): string[] {
+  return Array.from(
+    new Set(allergies.map((item) => item.trim().slice(0, 40)).filter(Boolean))
+  ).slice(0, MAX_ALLERGY_TAGS);
 }
 
 class SupabasePartyStore implements PartyStore {
   async getPublicPartyBySlug(slug: string): Promise<PublicParty | null> {
+    if (!isValidSlugFormat(slug)) return null;
     const supabase = getSupabaseServerClient();
     if (!supabase) return null;
 
@@ -334,7 +405,6 @@ class SupabasePartyStore implements PartyStore {
 
     if (error || !row) return null;
 
-    // Fetch ONLY status & siblings_count to compute attendance count (zero PII read)
     const { data: goingRows } = await supabase
       .from("rsvps")
       .select("siblings_count")
@@ -352,6 +422,7 @@ class SupabasePartyStore implements PartyStore {
   async getPartyByAdminToken(
     adminToken: string
   ): Promise<AdminPartyView | null> {
+    if (!isValidAdminTokenFormat(adminToken)) return null;
     const supabase = getSupabaseServerClient();
     if (!supabase) return null;
 
@@ -434,8 +505,19 @@ class SupabasePartyStore implements PartyStore {
     adminToken: string,
     patch: UpdatePartyInput
   ): Promise<AdminPartyView | null> {
+    if (!isValidAdminTokenFormat(adminToken) || adminToken === DEMO_ADMIN_TOKEN) {
+      return null;
+    }
     const supabase = getSupabaseServerClient();
     if (!supabase) return null;
+
+    const { data: existingRow } = await supabase
+      .from("parties")
+      .select("id,custom_invite_url")
+      .eq("admin_token", adminToken)
+      .maybeSingle<{ id: string; custom_invite_url: string | null }>();
+
+    if (!existingRow) return null;
 
     const updateFields: Record<string, unknown> = {
       updated_at: new Date().toISOString(),
@@ -492,6 +574,15 @@ class SupabasePartyStore implements PartyStore {
 
     if (error || !updated) return null;
 
+    // Clean up replaced custom invite image if changed
+    if (
+      patch.customInviteUrl !== undefined &&
+      existingRow.custom_invite_url &&
+      existingRow.custom_invite_url !== updated.custom_invite_url
+    ) {
+      await removeCustomInviteAssets([existingRow.custom_invite_url]);
+    }
+
     const { data: rsvpRows } = await supabase
       .from("rsvps")
       .select("*")
@@ -507,7 +598,149 @@ class SupabasePartyStore implements PartyStore {
     };
   }
 
+  async deletePartyByAdminToken(adminToken: string): Promise<boolean> {
+    if (!isValidAdminTokenFormat(adminToken) || adminToken === DEMO_ADMIN_TOKEN) {
+      return false;
+    }
+    const supabase = getSupabaseServerClient();
+    if (!supabase) return false;
+
+    const { data: existing } = await supabase
+      .from("parties")
+      .select("id,custom_invite_url")
+      .eq("admin_token", adminToken)
+      .maybeSingle<{ id: string; custom_invite_url: string | null }>();
+
+    if (!existing) return false;
+
+    const { error } = await supabase
+      .from("parties")
+      .delete()
+      .eq("id", existing.id);
+
+    if (error) return false;
+
+    await removeCustomInviteAssets([existing.custom_invite_url]);
+    return true;
+  }
+
+  async deleteRsvpByAdminToken(
+    adminToken: string,
+    rsvpId: string
+  ): Promise<AdminPartyView | null> {
+    if (
+      !isValidAdminTokenFormat(adminToken) ||
+      adminToken === DEMO_ADMIN_TOKEN ||
+      !isValidUuid(rsvpId)
+    ) {
+      return null;
+    }
+    const supabase = getSupabaseServerClient();
+    if (!supabase) return null;
+
+    const { data: partyRow } = await supabase
+      .from("parties")
+      .select("id")
+      .eq("admin_token", adminToken)
+      .maybeSingle<{ id: string }>();
+
+    if (!partyRow) return null;
+
+    const { error } = await supabase
+      .from("rsvps")
+      .delete()
+      .eq("id", rsvpId)
+      .eq("party_id", partyRow.id);
+
+    if (error) return null;
+
+    return this.getPartyByAdminToken(adminToken);
+  }
+
+  async cleanupExpiredParties(
+    retentionDays = DATA_RETENTION_DAYS
+  ): Promise<{ deletedCount: number; deletedOrphanFiles: number }> {
+    const supabase = getSupabaseServerClient();
+    if (!supabase) return { deletedCount: 0, deletedOrphanFiles: 0 };
+
+    let deletedCount = 0;
+    const cutoffDate = getCutoffDateIso(retentionDays);
+    const { data: expiredRows, error } = await supabase
+      .from("parties")
+      .select("id,slug,custom_invite_url")
+      .neq("slug", DEMO_PARTY_SLUG)
+      .lt("party_date", cutoffDate)
+      .limit(500)
+      .returns<
+        Array<{ id: string; slug: string; custom_invite_url: string | null }>
+      >();
+
+    if (!error && expiredRows && expiredRows.length > 0) {
+      const ids = expiredRows.map((r) => r.id);
+      const { error: deleteErr } = await supabase
+        .from("parties")
+        .delete()
+        .in("id", ids);
+
+      if (!deleteErr) {
+        await removeCustomInviteAssets(
+          expiredRows.map((r) => r.custom_invite_url)
+        );
+        deletedCount = expiredRows.length;
+      }
+    }
+
+    // Sweep abandoned/unlinked custom uploads in `party-invites/custom/` older than 24h
+    let deletedOrphanFiles = 0;
+    try {
+      const { data: activeUrlRows } = await supabase
+        .from("parties")
+        .select("custom_invite_url")
+        .not("custom_invite_url", "is", null)
+        .returns<Array<{ custom_invite_url: string | null }>>();
+
+      const referencedPaths = new Set<string>();
+      for (const row of activeUrlRows ?? []) {
+        const parsed = extractSupabaseStorageObjectPath(row.custom_invite_url);
+        if (parsed) {
+          referencedPaths.add(parsed.objectPath.toLowerCase());
+        }
+      }
+
+      const { data: listed } = await supabase.storage
+        .from(INVITE_STORAGE_BUCKET)
+        .list("custom", { limit: 1000 });
+
+      const orphanCutoffMs = Date.now() - ORPHAN_UPLOAD_GRACE_MS;
+      const orphanPaths: string[] = [];
+
+      for (const item of listed ?? []) {
+        if (!item?.name) continue;
+        const objectPath = `custom/${item.name}`;
+        if (referencedPaths.has(objectPath.toLowerCase())) continue;
+        const createdMs = item.created_at ? Date.parse(item.created_at) : NaN;
+        if (Number.isFinite(createdMs) && createdMs < orphanCutoffMs) {
+          orphanPaths.push(objectPath);
+        }
+      }
+
+      if (orphanPaths.length > 0) {
+        const { error: removeErr } = await supabase.storage
+          .from(INVITE_STORAGE_BUCKET)
+          .remove(orphanPaths);
+        if (!removeErr) {
+          deletedOrphanFiles = orphanPaths.length;
+        }
+      }
+    } catch {
+      // Non-fatal storage sweep error
+    }
+
+    return { deletedCount, deletedOrphanFiles };
+  }
+
   async submitRsvp(slug: string, input: CreateRsvpInput): Promise<Rsvp | null> {
+    if (!isValidSlugFormat(slug)) return null;
     const supabase = getSupabaseServerClient();
     if (!supabase) return null;
 
@@ -534,13 +767,7 @@ class SupabasePartyStore implements PartyStore {
         parent_name: input.parentName.trim().slice(0, 60),
         status: input.status,
         siblings_count: siblingsCount,
-        allergies: Array.from(
-          new Set(
-            (input.allergies ?? [])
-              .map((a) => a.trim().slice(0, 40))
-              .filter(Boolean)
-          )
-        ),
+        allergies: sanitizeAllergies(input.allergies ?? []),
         dietary_note: (input.dietaryNote ?? "").trim().slice(0, 300),
         message_to_host: (input.messageToHost ?? "").trim().slice(0, 300),
       })
@@ -554,6 +781,7 @@ class SupabasePartyStore implements PartyStore {
 
 class LocalJsonPartyStore implements PartyStore {
   async getPublicPartyBySlug(slug: string): Promise<PublicParty | null> {
+    if (!isValidSlugFormat(slug)) return null;
     const db = await readDb();
     const party = db.parties.find((p) => p.slug === slug);
     if (!party) return null;
@@ -566,6 +794,7 @@ class LocalJsonPartyStore implements PartyStore {
   async getPartyByAdminToken(
     adminToken: string
   ): Promise<AdminPartyView | null> {
+    if (!isValidAdminTokenFormat(adminToken)) return null;
     const db = await readDb();
     const party = db.parties.find((p) => p.adminToken === adminToken);
     if (!party) return null;
@@ -586,7 +815,7 @@ class LocalJsonPartyStore implements PartyStore {
 
     let slug = slugifyParty(input.childName, input.childAge);
     while (db.parties.some((p) => p.slug === slug)) {
-      slug = slugifyParty(input.childName, input.childAge);
+      slug = slugifyParty(input.childName, childAgeSafe(input.childAge));
     }
 
     const party: Party = {
@@ -594,7 +823,7 @@ class LocalJsonPartyStore implements PartyStore {
       slug,
       adminToken: crypto.randomUUID(),
       childName: input.childName.trim().slice(0, 50),
-      childAge: Math.min(16, Math.max(1, Number(input.childAge) || 6)),
+      childAge: childAgeSafe(input.childAge),
       themeId: input.themeId,
       customInviteUrl: input.customInviteUrl?.trim() || undefined,
       organiserEmail: input.organiserEmail?.trim().slice(0, 120) || undefined,
@@ -621,6 +850,9 @@ class LocalJsonPartyStore implements PartyStore {
     adminToken: string,
     patch: UpdatePartyInput
   ): Promise<AdminPartyView | null> {
+    if (!isValidAdminTokenFormat(adminToken) || adminToken === DEMO_ADMIN_TOKEN) {
+      return null;
+    }
     const db = await readDb();
     const idx = db.parties.findIndex((p) => p.adminToken === adminToken);
     if (idx === -1) return null;
@@ -634,7 +866,7 @@ class LocalJsonPartyStore implements PartyStore {
           : current.childName,
       childAge:
         patch.childAge !== undefined
-          ? Math.min(16, Math.max(1, Number(patch.childAge) || current.childAge))
+          ? childAgeSafe(patch.childAge)
           : current.childAge,
       themeId: patch.themeId ?? current.themeId,
       customInviteUrl:
@@ -682,6 +914,14 @@ class LocalJsonPartyStore implements PartyStore {
     db.parties[idx] = updated;
     await writeDb(db);
 
+    if (
+      patch.customInviteUrl !== undefined &&
+      current.customInviteUrl &&
+      current.customInviteUrl !== updated.customInviteUrl
+    ) {
+      await removeCustomInviteAssets([current.customInviteUrl]);
+    }
+
     const partyRsvps = db.rsvps
       .filter((r) => r.partyId === updated.id)
       .sort((a, b) => b.createdAt.localeCompare(a.createdAt));
@@ -693,7 +933,92 @@ class LocalJsonPartyStore implements PartyStore {
     };
   }
 
+  async deletePartyByAdminToken(adminToken: string): Promise<boolean> {
+    if (!isValidAdminTokenFormat(adminToken) || adminToken === DEMO_ADMIN_TOKEN) {
+      return false;
+    }
+    const db = await readDb();
+    const target = db.parties.find((p) => p.adminToken === adminToken);
+    if (!target) return false;
+
+    db.parties = db.parties.filter((p) => p.id !== target.id);
+    db.rsvps = db.rsvps.filter((r) => r.partyId !== target.id);
+    await writeDb(db);
+    await removeCustomInviteAssets([target.customInviteUrl]);
+    return true;
+  }
+
+  async deleteRsvpByAdminToken(
+    adminToken: string,
+    rsvpId: string
+  ): Promise<AdminPartyView | null> {
+    if (!isValidAdminTokenFormat(adminToken) || adminToken === DEMO_ADMIN_TOKEN) {
+      return null;
+    }
+    const db = await readDb();
+    const party = db.parties.find((p) => p.adminToken === adminToken);
+    if (!party) return null;
+
+    const beforeLen = db.rsvps.length;
+    db.rsvps = db.rsvps.filter(
+      (r) => !(r.partyId === party.id && r.id === rsvpId)
+    );
+    if (db.rsvps.length === beforeLen) return null;
+
+    await writeDb(db);
+    return this.getPartyByAdminToken(adminToken);
+  }
+
+  async cleanupExpiredParties(
+    retentionDays = DATA_RETENTION_DAYS
+  ): Promise<{ deletedCount: number; deletedOrphanFiles: number }> {
+    const db = await readDb();
+    const cutoffDate = getCutoffDateIso(retentionDays);
+    const expired = db.parties.filter(
+      (p) => p.slug !== DEMO_PARTY_SLUG && p.partyDate < cutoffDate
+    );
+
+    let deletedCount = 0;
+    if (expired.length > 0) {
+      const expiredIds = new Set(expired.map((p) => p.id));
+      db.parties = db.parties.filter((p) => !expiredIds.has(p.id));
+      db.rsvps = db.rsvps.filter((r) => !expiredIds.has(r.partyId));
+      await writeDb(db);
+      await removeCustomInviteAssets(expired.map((p) => p.customInviteUrl));
+      deletedCount = expired.length;
+    }
+
+    // Sweep local orphan files older than 24h in `.data/uploads`
+    let deletedOrphanFiles = 0;
+    try {
+      const referencedLocal = new Set<string>();
+      for (const p of db.parties) {
+        const fname = extractLocalUploadFilename(p.customInviteUrl);
+        if (fname) referencedLocal.add(fname);
+      }
+
+      const uploadsDir = path.join(DATA_DIR, "uploads");
+      const files = await fs.readdir(uploadsDir).catch(() => [] as string[]);
+      const orphanCutoffMs = Date.now() - ORPHAN_UPLOAD_GRACE_MS;
+
+      for (const fname of files) {
+        if (referencedLocal.has(fname.toLowerCase())) continue;
+        const fullPath = path.join(uploadsDir, fname);
+        const stat = await fs.stat(fullPath).catch(() => null);
+        if (stat && stat.isFile() && stat.mtimeMs < orphanCutoffMs) {
+          await fs.unlink(fullPath).catch(() => {});
+          deletedOrphanFiles++;
+        }
+      }
+    } catch {
+      // Ignore local sweep errors
+    }
+
+    return { deletedCount, deletedOrphanFiles };
+  }
+
   async submitRsvp(slug: string, input: CreateRsvpInput): Promise<Rsvp | null> {
+    if (!isValidSlugFormat(slug)) return null;
     const db = await readDb();
     const party = db.parties.find((p) => p.slug === slug);
     if (!party) return null;
@@ -712,13 +1037,7 @@ class LocalJsonPartyStore implements PartyStore {
       parentName: input.parentName.trim().slice(0, 60),
       status: input.status,
       siblingsCount,
-      allergies: Array.from(
-        new Set(
-          (input.allergies ?? [])
-            .map((a) => a.trim().slice(0, 40))
-            .filter(Boolean)
-          )
-        ),
+      allergies: sanitizeAllergies(input.allergies ?? []),
       dietaryNote: (input.dietaryNote ?? "").trim().slice(0, 300),
       messageToHost: (input.messageToHost ?? "").trim().slice(0, 300),
       createdAt: new Date().toISOString(),
@@ -728,6 +1047,10 @@ class LocalJsonPartyStore implements PartyStore {
     await writeDb(db);
     return rsvp;
   }
+}
+
+function childAgeSafe(age: number): number {
+  return Math.min(16, Math.max(1, Number(age) || 6));
 }
 
 const supabaseStore = new SupabasePartyStore();
@@ -749,6 +1072,15 @@ class AdaptivePartyStore implements PartyStore {
   }
   updatePartyByAdminToken(adminToken: string, patch: UpdatePartyInput) {
     return this.active().updatePartyByAdminToken(adminToken, patch);
+  }
+  deletePartyByAdminToken(adminToken: string) {
+    return this.active().deletePartyByAdminToken(adminToken);
+  }
+  deleteRsvpByAdminToken(adminToken: string, rsvpId: string) {
+    return this.active().deleteRsvpByAdminToken(adminToken, rsvpId);
+  }
+  cleanupExpiredParties(retentionDays?: number) {
+    return this.active().cleanupExpiredParties(retentionDays);
   }
   submitRsvp(slug: string, input: CreateRsvpInput) {
     return this.active().submitRsvp(slug, input);

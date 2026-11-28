@@ -24,6 +24,6 @@
   - Never hardcode specific product prices or brittle ASINs; always display the required Amazon Associates disclosure in the footer.
 
 ## 3. Session Memory Protocol
-- **Session Start:** Always read `task_plan.md` and the latest entry in `progress.md` first before proposing changes.
+- **Session Start:** Always read `task_plan.md` and the latest entry in `progress.md` first before proposing changes. When discussing post-launch iterations, traffic milestones, or hosting changes, also check `POST_LAUNCH_BACKLOG.md` and remind the user of matching Optional items.
 - **Session End ("마무리" / "wrap up"):** Append a concise 3–5 line summary to `progress.md` (completed, decisions/bugs fixed, exact next step) and update checkboxes in `task_plan.md`.
-- **Pre-Launch Inspector:** Before deploying, check mobile responsiveness, broken links, empty states, form validation, and security/XSS risks.
+- **Final Pre-Deploy Gate (MANDATORY Reminder Before Live Launch):** Right before final production deployment, ALWAYS run `npm run preflight` and explicitly stop/remind the user to confirm: (1) Live custom HTTPS domain (`NEXT_PUBLIC_SITE_URL`), (2) Working inbound email forwarding for `NEXT_PUBLIC_PRIVACY_EMAIL` + UK GDPR Art. 13 Controller name/UK address, (3) Verified Resend DNS (`SPF`/`DKIM`/`DMARC`) if email backup is enabled, (4) Strong `CRON_SECRET` + Upstash Redis keys, and (5) Commercial hosting terms (Netlify Free / Cloudflare / Vercel Pro) + UK ICO Tier 1 fee check when `NEXT_PUBLIC_AMAZON_UK_TAG` is enabled.

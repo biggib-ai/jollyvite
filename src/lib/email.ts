@@ -10,7 +10,7 @@ import { Party } from "./types";
 /**
  * Sends a passwordless backup email containing the organiser's private `/manage/[adminToken]`
  * link via Resend REST API when `RESEND_API_KEY` is configured.
- * Fails gracefully (never blocks party creation).
+ * Warns clearly in server logs if `onboarding@resend.dev` is used in production.
  */
 export async function sendOrganiserBackupEmail(party: Party): Promise<boolean> {
   const toEmail = party.organiserEmail?.trim();
@@ -20,12 +20,19 @@ export async function sendOrganiserBackupEmail(party: Party): Promise<boolean> {
     return false;
   }
 
-  const baseUrl = getBaseUrl();
-  const manageUrl = `${baseUrl}/manage/${party.adminToken}`;
-  const publicUrl = `${baseUrl}/p/${party.slug}`;
   const fromEmail =
     process.env.RESEND_FROM_EMAIL?.trim() ||
     "Jollyvite <onboarding@resend.dev>";
+
+  if (fromEmail.toLowerCase().includes("onboarding@resend.dev")) {
+    console.warn(
+      "[Jollyvite Email Warning] RESEND_FROM_EMAIL is using 'onboarding@resend.dev'. Resend restricts this sandbox address to your own Resend account email only — external organiser emails will fail in production until you verify a custom domain (e.g. hello@jollyvite.co.uk)."
+    );
+  }
+
+  const baseUrl = getBaseUrl();
+  const manageUrl = `${baseUrl}/manage/${party.adminToken}`;
+  const publicUrl = `${baseUrl}/p/${party.slug}`;
 
   const subject = `Your private organiser link — ${party.childName}’s ${getOrdinal(party.childAge)} Birthday Party`;
 
@@ -46,7 +53,7 @@ export async function sendOrganiserBackupEmail(party: Party): Promise<boolean> {
           1. Private Organiser Dashboard (Keep just for you)
         </p>
         <p style="font-size: 13px; color: #57534e; margin: 0 0 12px;">
-          View RSVPs, sibling headcounts, food allergies, and edit party details:
+          View RSVPs, sibling headcounts, food allergies, edit details, or delete party data anytime:
         </p>
         <a href="${manageUrl}" style="display: inline-block; background: #065f46; color: #ffffff; font-weight: 700; font-size: 14px; text-decoration: none; padding: 11px 18px; border-radius: 10px;">
           Open Organiser Dashboard →
@@ -61,6 +68,10 @@ export async function sendOrganiserBackupEmail(party: Party): Promise<boolean> {
           <a href="${publicUrl}" style="color: #047857; font-weight: 600;">${publicUrl}</a>
         </p>
       </div>
+
+      <p style="font-size: 12px; color: #78716c; margin-top: 20px;">
+        Privacy note: All party and guest RSVP data is automatically deleted 30 days after the party date, or immediately if you delete the party from your Organiser Dashboard.
+      </p>
     </div>
   `;
 
@@ -77,10 +88,20 @@ export async function sendOrganiserBackupEmail(party: Party): Promise<boolean> {
         subject,
         html,
       }),
+      signal: AbortSignal.timeout(6000),
     });
 
-    return res.ok;
-  } catch {
+    if (!res.ok) {
+      const errBody = await res.text().catch(() => "");
+      console.warn(
+        `[Jollyvite Email Warning] Resend returned HTTP ${res.status} when emailing backup link (${fromEmail.includes("onboarding@resend.dev") ? "likely unverified sandbox sender onboarding@resend.dev" : "check RESEND_API_KEY / domain"}): ${errBody.slice(0, 200)}`
+      );
+      return false;
+    }
+
+    return true;
+  } catch (err) {
+    console.warn("[Jollyvite Email Warning] Failed to reach Resend API:", err);
     return false;
   }
 }

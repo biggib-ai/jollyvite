@@ -27,12 +27,20 @@
   - Auto-recovery banner (`localStorage`) on `/` and `/p/[slug]` so hosts returning on the same phone can reopen `/manage/[adminToken]` in 1 tap even if they closed the tab without saving.
   - Multi-channel self-save buttons on `/create` (`Save to WhatsApp`, `Email Link to Myself`, `Save to Notes / Share`, `Copy Link`).
 
-### Phase 2: Persistence, Custom Upload & Live Launch
+### Phase 2: Persistence, Custom Upload, Pre-Launch Security/UK GDPR & Live Launch
 - [x] Connect Supabase free tier (`parties`, `rsvps` tables + RLS + Storage bucket via SQL migration `supabase/migrations/20261127000001_init_jollyvite.sql`) behind `src/lib/store.ts` (dual-mode with automatic local fallback).
 - [x] Custom Invite Image Upload (let hosts upload their own Canva/photo invite image up to 5MB with magic-byte validation via Supabase Storage + local fallback).
 - [x] Optional 1-line Organiser Backup Email (Resend free tier REST integration in `src/lib/email.ts`, passwordless) to send the private `/manage/[adminToken]` link to the host's inbox.
-- [x] Dynamic OG metadata + `next/og` PNG generation for WhatsApp previews & downloads (supporting both watercolour themes and custom uploads).
-- [ ] Deploy to Vercel free tier + run `npm run db:push` against live Supabase project + wire `NEXT_PUBLIC_AMAZON_UK_TAG` (see `LAUNCH_GUIDE.md`).
+- [x] Dynamic OG metadata + `next/og` PNG generation for WhatsApp previews & downloads (`s-maxage=3600` CDN caching + `?v=updatedAt` cache-busting).
+- [x] **P0/P1 Pre-Launch Security, UK GDPR, Cost-Bomb & UX Hardening:**
+  - Global HTTP security headers (`Referrer-Policy: no-referrer`, `X-Frame-Options: DENY`, `CSP: frame-ancestors 'none'`, `nosniff`, `Permissions-Policy`, `HSTS`).
+  - Strict `customInviteUrl` SSRF/XSS whitelist + 5s/5MB fetch cap + magic-byte re-verification + `sharp` EXIF/GPS home-location stripping on uploaded photos.
+  - `?v=` query canonicalization & IP rate limiting on `/api/invite-card/[slug]` to defeat Satori CPU/Storage cache-busting DoS + `.ics` CDN caching.
+  - Read-only protection on public demo (`leo-turns-6-demo` / `demo-host-token-leo-6`) + `noindex, nofollow` on `/p/[slug]`.
+  - Hardened IP extraction + sliding-window rate limiting (Upstash Redis + memory fallback) across `/api/upload-invite`, `/api/parties`, `/api/parties/[slug]/rsvp`, `/api/manage/[adminToken]`, and `/api/invite-card/[slug]`, plus 32KB JSON body & array caps and explicit Postgres `REVOKE` on `anon, authenticated`.
+  - UK GDPR `/privacy` & `/terms`, Art. 9 explicit allergy consent checkbox, 2-step instant party deletion, per-RSVP duplicate/withdrawal removal, and daily Cron (`GET /api/cron/cleanup-expired`) for 30-day expired parties + 24h orphaned uploads.
+  - UX/CRO polish: progressive disclosure for optional fields on `/create`, above-the-fold `RSVP in 10 Seconds ↓` jump on `/p/[slug]`, and venue/caterer `Export CSV` (with formula-injection protection) + `Print List` on `/manage/[adminToken]`.
+- [ ] Run `npm run preflight` -> configure custom domain (`NEXT_PUBLIC_SITE_URL`), live `privacy@...` email forwarding, Controller UK address, `CRON_SECRET`, and deploy to Netlify Free / Cloudflare / Vercel (see `LAUNCH_GUIDE.md` & `POST_LAUNCH_BACKLOG.md`).
 
 ### Validation & Upgrade Gate (Before Phase 3)
 - [ ] Observe real UK parent usage & WhatsApp group -> guest-to-host viral conversion from Phase 2.

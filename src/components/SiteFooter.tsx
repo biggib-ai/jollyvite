@@ -1,5 +1,8 @@
+"use client";
+
 import Link from "next/link";
 import { Sparkles } from "lucide-react";
+import { trackJollyviteEvent } from "@/lib/analytics";
 
 interface SiteFooterProps {
   showAmazonDisclosure?: boolean;
@@ -17,9 +20,10 @@ export function SiteFooter({
           <div>
             <Link
               href="/create"
+              onClick={() => trackJollyviteEvent("viral_cta_clicked")}
               className="inline-flex items-center gap-2 rounded-full bg-amber-50 border border-amber-200/90 px-4 py-2 text-xs sm:text-sm font-semibold text-stone-800 hover:bg-amber-100 transition-colors shadow-xs"
             >
-              <Sparkles className="h-4 w-4 text-amber-600" />
+              <Sparkles className="h-4 w-4 text-amber-600 shrink-0" />
               Made with Jollyvite — Create a free party invite in 45 seconds
             </Link>
           </div>
@@ -33,7 +37,7 @@ export function SiteFooter({
           </p>
         )}
 
-        <div className="flex flex-wrap items-center justify-center gap-x-4 gap-y-1 text-xs text-stone-500">
+        <div className="flex flex-wrap items-center justify-center gap-x-3.5 gap-y-1.5 text-xs text-stone-500">
           <Link href="/" className="hover:text-stone-800 font-medium">
             Jollyvite UK
           </Link>
@@ -42,7 +46,13 @@ export function SiteFooter({
             Create Free Invite
           </Link>
           <span>•</span>
-          <span>No sign-up • Built for school WhatsApp groups</span>
+          <Link href="/privacy" className="hover:text-stone-800">
+            Privacy Notice
+          </Link>
+          <span>•</span>
+          <Link href="/terms" className="hover:text-stone-800">
+            Terms of Use
+          </Link>
         </div>
       </div>
     </footer>

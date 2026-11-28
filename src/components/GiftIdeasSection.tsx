@@ -3,6 +3,7 @@
 import React, { useState } from "react";
 import { ExternalLink, Gift } from "lucide-react";
 import { InterestTileIcon } from "@/components/BrandIcons";
+import { trackJollyviteEvent } from "@/lib/analytics";
 import {
   BUDGET_OPTIONS,
   BudgetTier,
@@ -86,6 +87,12 @@ export function GiftIdeasSection({
               href={href}
               target="_blank"
               rel="noopener noreferrer sponsored"
+              onClick={() =>
+                trackJollyviteEvent("gift_idea_clicked", {
+                  interest,
+                  budget: selectedBudget ?? "all",
+                })
+              }
               className="group flex items-center justify-between gap-3 rounded-2xl border border-stone-200 bg-[#FFFDF9] hover:border-amber-400 hover:bg-amber-50/40 p-3.5 sm:p-4 transition-all"
             >
               <div className="flex items-center gap-3 min-w-0">
@@ -110,6 +117,12 @@ export function GiftIdeasSection({
           );
         })}
       </div>
+
+      {/* Adjacent Amazon Associates Disclosure (ASA / CAP & Amazon UK Operating Agreement compliant) */}
+      <p className="text-[11px] text-stone-500 leading-relaxed border-t border-stone-100 pt-3">
+        Affiliate disclosure: As an Amazon Associate, Jollyvite earns from
+        qualifying purchases on Amazon.co.uk at no extra cost to you.
+      </p>
     </section>
   );
 }
